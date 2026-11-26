@@ -1,0 +1,39 @@
+From: =?UTF-8?B?Sm9zw6k=?= <jose@example.com>
+Subject: =?UTF-8?Q?Hello_=E2=9C=93?=
+ =?ISO-8859-1?Q?_=E9?=
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer;boundary"
+
+Preamble should be ignored.
+--outer;boundary
+Content-Type: multipart/alternative; boundary=inner
+
+--inner
+Content-Type: text/plain; charset=ISO-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+caf=E9 soft=
+break=3Dyes
+--inner
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: base64
+
+PHA+Y2Fmw6k8L3A+
+--inner--
+--outer;boundary
+Content-Type: image/png
+Content-ID: <logo>
+Content-Disposition: inline; filename="logo.png"
+Content-Transfer-Encoding: base64
+
+AAECAw==
+--outer;boundary
+Content-Type: application/octet-stream
+Content-Disposition: attachment;
+ filename*0*=utf-8''r%C3%A9su;
+ filename*1*=m%C3%A9%3B2026.pdf
+Content-Transfer-Encoding: base64
+
+/wAB
+--outer;boundary--
+Epilogue should be ignored.

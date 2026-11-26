@@ -1,0 +1,1 @@
+{"history":[{"id":"110","messages":[{"id":"m1","threadId":"t1"}],"messagesAdded":[{"message":{"id":"m1","threadId":"t1"}}]},{"id":"120","labelsAdded":[{"message":{"id":"m2","threadId":"t1"},"labelIds":["STARRED"]}]},{"id":"130","messagesDeleted":[{"message":{"id":"gone","threadId":"t0"}}]}],"nextPageToken":"h2","historyId":"150"}
