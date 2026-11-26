@@ -1,0 +1,7 @@
+{
+  "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=opaque%2Btoken&$top=2",
+  "value": [
+    {"id":"new","conversationId":"thread","subject":"Newest","receivedDateTime":"2026-11-26T17:00:00.1234567Z","isRead":false,"hasAttachments":false},
+    {"id":"old","conversationId":"thread","subject":"Earlier","receivedDateTime":"2026-11-25T10:00:00Z","isRead":true}
+  ]
+}
