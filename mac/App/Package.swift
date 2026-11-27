@@ -56,6 +56,10 @@ let package = Package(
             dependencies: [
                 "CentralMail",
                 "CentralMailLive",
+                .product(name: "CentralCore", package: "CentralCore"),
+                .product(name: "CentralStore", package: "CentralStore"),
+                .product(name: "CentralSync", package: "CentralSync"),
+                .product(name: "CentralAuth", package: "CentralAuth"),
                 .product(name: "CentralSyncTesting", package: "CentralSync"),
             ],
             path: "Tests/CentralMailLiveTests"

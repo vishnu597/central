@@ -26,6 +26,8 @@ public final class MailEnvironment: Sendable {
     public let auth: AuthConfiguration
     private let credentials: any CredentialStore
     private let session: URLSession?
+    private let gmailBaseURL: URL?
+    private let graphBaseURL: URL?
     private let tokenClients: Mutex<[ProviderKind: OAuthClient]> = Mutex([:])
 
     /// Opens (or creates) everything under `directory`. Does file and database I/O, so
@@ -33,7 +35,10 @@ public final class MailEnvironment: Sendable {
     public init(directory: URL, auth: AuthConfiguration, credentials: any CredentialStore,
                 reachability: any ReachabilityMonitoring = NetworkPathReachability(),
                 lifecycle: (any LifecycleMonitoring)? = nil,
-                session: URLSession? = nil, pollingInterval: Duration = .seconds(60)) throws {
+                session: URLSession? = nil, gmailBaseURL: URL? = nil, graphBaseURL: URL? = nil,
+                pollingInterval: Duration = .seconds(60),
+                clock: any SyncClock = SystemClock(),
+                queueConfiguration: MailboxOperationQueue.Configuration = .init()) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
@@ -42,7 +47,7 @@ public final class MailEnvironment: Sendable {
         let recoveryTarget = Mutex<MailSyncCoordinator?>(nil)
         let engine = SyncEngine.make(
             persistence: persistence, local: StoreLocalMailbox(store: store), provider: router,
-            reachability: reachability, lifecycle: lifecycle,
+            reachability: reachability, lifecycle: lifecycle, clock: clock, queueConfiguration: queueConfiguration,
             recovery: { _ in await recoveryTarget.withLock { $0 }?.syncAll() })
         let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, pollingInterval: pollingInterval)
         recoveryTarget.withLock { $0 = coordinator }
@@ -56,6 +61,8 @@ public final class MailEnvironment: Sendable {
         self.auth = auth
         self.credentials = credentials
         self.session = session
+        self.gmailBaseURL = gmailBaseURL
+        self.graphBaseURL = graphBaseURL
     }
 
     /// The standard on-disk location: `~/Library/Application Support/Central`
@@ -105,8 +112,13 @@ public final class MailEnvironment: Sendable {
     public func makeProvider(for kind: ProviderKind, accountID: AccountID, tokens: any AccessTokenProvider) throws -> any MailProvider {
         switch kind {
         case .gmail:
-            return GmailMailProvider(client: GmailClient(accountID: accountID, tokenProvider: tokens, session: session))
+            let client = if let gmailBaseURL { GmailClient(accountID: accountID, tokenProvider: tokens, session: session, baseURL: gmailBaseURL) }
+                         else { GmailClient(accountID: accountID, tokenProvider: tokens, session: session) }
+            return GmailMailProvider(client: client)
         case .outlook:
+            if let graphBaseURL {
+                return try OutlookMailProvider(accountID: accountID, tokens: tokens, session: session ?? .shared, baseURL: graphBaseURL)
+            }
             return try OutlookMailProvider(accountID: accountID, tokens: tokens, session: session ?? .shared)
         }
     }
