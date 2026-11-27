@@ -36,7 +36,8 @@ extension EmailAddress {
 
 // MARK: - Account
 
-extension Account: CentralRecord {
+extension Account: CentralRecord, @retroactive FetchableRecord, @retroactive MutablePersistableRecord,
+    @retroactive EncodableRecord, @retroactive TableRecord {
     public static var databaseTableName: String { "account" }
 }
 

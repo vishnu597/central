@@ -63,7 +63,7 @@ public final class CentralStore: Sendable {
 
     func accountDirectory(_ accountID: AccountID) -> URL {
         rootURL.appendingPathComponent("accounts", isDirectory: true)
-            .appendingPathComponent(accountID, isDirectory: true)
+            .appendingPathComponent(accountID.rawValue, isDirectory: true)
     }
 
     func absoluteURL(forRelativePath path: String) -> URL {
