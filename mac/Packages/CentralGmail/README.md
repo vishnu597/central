@@ -75,7 +75,7 @@ try await gmail.sync(from: savedCursor) { event in
 }
 ```
 
-`MailProvider`, mail DTOs, `MailSyncSink`, and `SyncCursor` are independent of GRDB/FTS5 and any queue implementation. Integrate by implementing `MailSyncSink` in the storage adapter. Serialize sync per account with `GmailSyncCoordinator` and namespace all IDs/cursors by account.
+`GmailMailProvider` adapts the client to CentralCore's provider-neutral `MailProvider` protocol (folders, `sync(from:receive:)` with `SyncBatch`/`SyncCursor`, mailbox actions, idempotent send); the app drives it through CentralSync and CentralStore. The lower-level `GmailSyncEngine`, Gmail DTOs and `GmailSyncSink` are independent of GRDB/FTS5 and any queue implementation; to integrate at that level instead, implement `GmailSyncSink` in the storage adapter. Serialize sync per account with `GmailSyncCoordinator` and namespace all IDs/cursors by account.
 
 With no cursor, the engine captures a profile history baseline, emits `snapshotStarted`, fetches the newest Inbox page and full messages, and awaits an `.inbox` upsert event **before** requesting older mail. The app can display that durable batch immediately. It then pages through the full mailbox (including Trash/Spam) with bounded concurrent fetches and `.backfill` progress. The async event sink applies backpressure; the engine never buffers an entire mailbox. Already-seen inbox IDs may be upserted again during backfill.
 
