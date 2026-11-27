@@ -1,0 +1,1 @@
+{"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=checkpoint","value":[{"id":"old","subject":"Backfill"},{"id":"removed","@removed":{"reason":"deleted"}}]}

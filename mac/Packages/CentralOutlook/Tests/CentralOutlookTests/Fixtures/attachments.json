@@ -1,0 +1,1 @@
+{"value":[{"@odata.type":"#microsoft.graph.fileAttachment","id":"image","name":"photo.png","contentType":"image/png","size":5,"isInline":true,"contentId":"image@central"},{"@odata.type":"#microsoft.graph.itemAttachment","id":"attached-mail","name":"Forwarded mail","size":1200,"isInline":false}]}

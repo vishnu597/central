@@ -1,0 +1,1 @@
+{"responses":[{"id":"2","status":429,"headers":{"Retry-After":"7"},"body":{"error":{"code":"TooManyRequests","message":"Slow down"}}},{"id":"1","status":200,"body":{"id":"new","isRead":true}},{"id":"3","status":403,"body":{"error":{"code":"ErrorAccessDenied"}}}]}
