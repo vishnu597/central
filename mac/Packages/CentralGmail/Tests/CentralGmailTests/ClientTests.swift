@@ -4,7 +4,7 @@ import CentralAuth
 @testable import CentralGmail
 
 private func outgoing() throws -> RFC5322Message {
-    try MessageBuilder.build(.init(from: MailAddress("s@example.com"), to: [MailAddress("r@example.com")], subject: "Test", plainText: "Body", messageID: "<stable@example.com>"))
+    try MessageBuilder.build(.init(from: GmailAddress("s@example.com"), to: [GmailAddress("r@example.com")], subject: "Test", plainText: "Body", messageID: "<stable@example.com>"))
 }
 
 @Test func profileLabelsListAndGetFormats() async throws {

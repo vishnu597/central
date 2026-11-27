@@ -1,7 +1,7 @@
 import Foundation
 import CentralAuth
 
-public struct RetryPolicy: Sendable {
+public struct GmailRetryPolicy: Sendable {
     public let maximumRetries: Int
     public let initialDelay: TimeInterval
     public let maximumDelay: TimeInterval
@@ -15,17 +15,17 @@ public struct RetryPolicy: Sendable {
     }
 }
 
-public struct GmailClient: MailProvider {
-    public let accountID: String
+public struct GmailClient: GmailAPI {
+    public let accountID: AccountID
     private let tokens: any AccessTokenProvider
     private let session: URLSession
     private let baseURL: URL
-    private let retryPolicy: RetryPolicy
+    private let retryPolicy: GmailRetryPolicy
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
-    public init(accountID: String, tokenProvider: any AccessTokenProvider, session: URLSession? = nil,
+    public init(accountID: AccountID, tokenProvider: any AccessTokenProvider, session: URLSession? = nil,
                 baseURL: URL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me")!,
-                retryPolicy: RetryPolicy = .init(),
+                retryPolicy: GmailRetryPolicy = .init(),
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.accountID = accountID; self.tokens = tokenProvider
         let transport = URLSessionConfiguration.ephemeral
@@ -36,21 +36,21 @@ public struct GmailClient: MailProvider {
         self.baseURL = baseURL; self.retryPolicy = retryPolicy; self.sleep = sleep
     }
 
-    public func profile() async throws -> MailProfile { try await request(["profile"]) }
-    public func labels() async throws -> [MailLabel] { try await (request(["labels"]) as LabelsResponse).labels ?? [] }
+    public func profile() async throws -> GmailProfile { try await request(["profile"]) }
+    public func labels() async throws -> [GmailLabel] { try await (request(["labels"]) as LabelsResponse).labels ?? [] }
 
-    public func listMessages(query: String? = nil, labelIDs: [String] = [], pageToken: String? = nil, pageSize: Int = 50, includeSpamTrash: Bool = false) async throws -> MailPage<MailMessage> {
+    public func listMessages(query: String? = nil, labelIDs: [String] = [], pageToken: String? = nil, pageSize: Int = 50, includeSpamTrash: Bool = false) async throws -> GmailPage<GmailMessage> {
         let page: MessagesResponse = try await request(["messages"], query: listQuery(query, labelIDs, pageToken, pageSize, includeSpamTrash))
         return .init(items: page.messages ?? [], nextPageToken: page.nextPageToken, estimatedTotal: page.resultSizeEstimate)
     }
-    public func getMessage(id: String, format: MessageFormat = .full) async throws -> MailMessage {
+    public func getMessage(id: String, format: MessageFormat = .full) async throws -> GmailMessage {
         try await request(["messages", id], query: [URLQueryItem(name: "format", value: format.rawValue)])
     }
-    public func listThreads(query: String? = nil, labelIDs: [String] = [], pageToken: String? = nil, pageSize: Int = 50, includeSpamTrash: Bool = false) async throws -> MailPage<MailThread> {
+    public func listThreads(query: String? = nil, labelIDs: [String] = [], pageToken: String? = nil, pageSize: Int = 50, includeSpamTrash: Bool = false) async throws -> GmailPage<GmailThread> {
         let page: ThreadsResponse = try await request(["threads"], query: listQuery(query, labelIDs, pageToken, pageSize, includeSpamTrash))
         return .init(items: page.threads ?? [], nextPageToken: page.nextPageToken, estimatedTotal: page.resultSizeEstimate)
     }
-    public func getThread(id: String, format: MessageFormat = .full) async throws -> MailThread {
+    public func getThread(id: String, format: MessageFormat = .full) async throws -> GmailThread {
         guard format != .raw else { throw GmailError.invalidArgument("Gmail threads.get does not support raw; fetch each message instead") }
         return try await request(["threads", id], query: [URLQueryItem(name: "format", value: format.rawValue)])
     }
@@ -59,10 +59,10 @@ public struct GmailClient: MailProvider {
         guard let data = body.data else { throw GmailError.invalidResponse }
         return try Base64URL.decode(data)
     }
-    public func modifyMessage(id: String, mutation: LabelMutation) async throws -> MailMessage {
+    public func modifyMessage(id: String, mutation: LabelMutation) async throws -> GmailMessage {
         try await request(["messages", id, "modify"], method: "POST", body: encode(mutation))
     }
-    public func modifyThread(id: String, mutation: LabelMutation) async throws -> MailThread {
+    public func modifyThread(id: String, mutation: LabelMutation) async throws -> GmailThread {
         try await request(["threads", id, "modify"], method: "POST", body: encode(mutation))
     }
     public func batchModify(ids: [String], mutation: LabelMutation) async throws {
@@ -70,34 +70,34 @@ public struct GmailClient: MailProvider {
         guard !ids.isEmpty else { return }
         let _: EmptyResponse = try await request(["messages", "batchModify"], method: "POST", body: encode(BatchMutation(ids: ids, addLabelIds: mutation.addLabelIDs, removeLabelIds: mutation.removeLabelIDs)))
     }
-    public func trashMessage(id: String) async throws -> MailMessage { try await request(["messages", id, "trash"], method: "POST") }
-    public func untrashMessage(id: String) async throws -> MailMessage { try await request(["messages", id, "untrash"], method: "POST") }
-    public func trashThread(id: String) async throws -> MailThread { try await request(["threads", id, "trash"], method: "POST") }
-    public func untrashThread(id: String) async throws -> MailThread { try await request(["threads", id, "untrash"], method: "POST") }
-    public func createDraft(_ message: RFC5322Message, threadID: String? = nil) async throws -> MailDraft {
+    public func trashMessage(id: String) async throws -> GmailMessage { try await request(["messages", id, "trash"], method: "POST") }
+    public func untrashMessage(id: String) async throws -> GmailMessage { try await request(["messages", id, "untrash"], method: "POST") }
+    public func trashThread(id: String) async throws -> GmailThread { try await request(["threads", id, "trash"], method: "POST") }
+    public func untrashThread(id: String) async throws -> GmailThread { try await request(["threads", id, "untrash"], method: "POST") }
+    public func createDraft(_ message: RFC5322Message, threadID: String? = nil) async throws -> GmailDraft {
         try await request(["drafts"], method: "POST", body: encode(DraftRequest(message: RawMessage(raw: message.base64URL, threadId: threadID))), retryable: false)
     }
-    public func updateDraft(id: String, message: RFC5322Message, threadID: String? = nil) async throws -> MailDraft {
+    public func updateDraft(id: String, message: RFC5322Message, threadID: String? = nil) async throws -> GmailDraft {
         try await request(["drafts", id], method: "PUT", body: encode(DraftRequest(message: RawMessage(raw: message.base64URL, threadId: threadID))))
     }
-    public func getDraft(id: String, format: MessageFormat = .full) async throws -> MailDraft {
+    public func getDraft(id: String, format: MessageFormat = .full) async throws -> GmailDraft {
         try await request(["drafts", id], query: [URLQueryItem(name: "format", value: format.rawValue)])
     }
     public func deleteDraft(id: String) async throws {
         let _: EmptyResponse = try await request(["drafts", id], method: "DELETE")
     }
-    public func sendDraft(id: String, messageID: String) async throws -> MailMessage {
+    public func sendDraft(id: String, messageID: String) async throws -> GmailMessage {
         try await sendRequest(["drafts", "send"], body: encode(DraftSend(id: id)), messageID: messageID)
     }
-    public func send(_ message: RFC5322Message, threadID: String? = nil) async throws -> MailMessage {
+    public func send(_ message: RFC5322Message, threadID: String? = nil) async throws -> GmailMessage {
         try await sendRequest(["messages", "send"], body: encode(RawMessage(raw: message.base64URL, threadId: threadID)), messageID: message.messageID)
     }
     /// A found message proves delivery. An empty result is NOT proof of failure (indexing is eventual).
-    public func findSentMessage(messageID: String) async throws -> MailPage<MailMessage> {
+    public func findSentMessage(messageID: String) async throws -> GmailPage<GmailMessage> {
         guard !messageID.contains(where: { $0.isWhitespace || $0 == "\"" }) else { throw GmailError.invalidArgument("Invalid Message-ID") }
         return try await listMessages(query: "in:sent rfc822msgid:\(messageID)")
     }
-    public func sync(from cursor: SyncCursor? = nil, receive: @Sendable (MailSyncEvent) async throws -> Void) async throws {
+    public func sync(from cursor: GmailHistoryCursor? = nil, receive: @Sendable (GmailSyncEvent) async throws -> Void) async throws {
         try await GmailSyncEngine(client: self).sync(from: cursor, receive: receive)
     }
 
@@ -114,7 +114,7 @@ public struct GmailClient: MailProvider {
     }
     public func stopWatch() async throws { let _: EmptyResponse = try await request(["stop"], method: "POST") }
 
-    private func sendRequest(_ path: [String], body: Data, messageID: String) async throws -> MailMessage {
+    private func sendRequest(_ path: [String], body: Data, messageID: String) async throws -> GmailMessage {
         do { return try await request(path, method: "POST", body: body, retryable: false) }
         catch let error as GmailError {
             if case let .http(status, _, _) = error, status >= 500 { throw GmailError.deliveryUncertain(messageID: messageID, status: status) }
@@ -191,9 +191,9 @@ public struct GmailClient: MailProvider {
     }
 }
 
-private struct LabelsResponse: Decodable, Sendable { let labels: [MailLabel]? }
-private struct MessagesResponse: Decodable, Sendable { let messages: [MailMessage]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
-private struct ThreadsResponse: Decodable, Sendable { let threads: [MailThread]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
+private struct LabelsResponse: Decodable, Sendable { let labels: [GmailLabel]? }
+private struct MessagesResponse: Decodable, Sendable { let messages: [GmailMessage]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
+private struct ThreadsResponse: Decodable, Sendable { let threads: [GmailThread]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
 private struct EmptyResponse: Decodable, Sendable {}
 private struct RawMessage: Encodable { let raw: String; let threadId: String? }
 private struct DraftRequest: Encodable { let message: RawMessage }

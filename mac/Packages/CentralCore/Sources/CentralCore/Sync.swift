@@ -36,18 +36,26 @@ public enum SyncPhase: String, Codable, Sendable, Hashable {
 /// then return from the event handler (that is the provider's backpressure).
 public struct SyncBatch: Sendable, Hashable {
     public var phase: SyncPhase
+    /// Empty for account-wide batches (Gmail); the folder provider id for per-folder delta (Graph).
+    public var scope: String
     public var upserts: [RemoteMessage]
+    /// Messages that no longer exist anywhere in the mailbox.
     public var deletedMessageIDs: [String]
+    /// Messages that left `scope` (Graph delta `@removed`: moved out or deleted). Drop that
+    /// folder membership; a message left in no folder at all is removed locally.
+    public var removedFromScope: [String]
     public var cursor: SyncCursor?
     /// Messages processed so far in this phase, and the provider's estimate of the total.
     public var processed: Int
     public var estimatedTotal: Int?
 
-    public init(phase: SyncPhase, upserts: [RemoteMessage] = [], deletedMessageIDs: [String] = [],
-                cursor: SyncCursor? = nil, processed: Int = 0, estimatedTotal: Int? = nil) {
+    public init(phase: SyncPhase, scope: String = "", upserts: [RemoteMessage] = [], deletedMessageIDs: [String] = [],
+                removedFromScope: [String] = [], cursor: SyncCursor? = nil, processed: Int = 0, estimatedTotal: Int? = nil) {
         self.phase = phase
+        self.scope = scope
         self.upserts = upserts
         self.deletedMessageIDs = deletedMessageIDs
+        self.removedFromScope = removedFromScope
         self.cursor = cursor
         self.processed = processed
         self.estimatedTotal = estimatedTotal

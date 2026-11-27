@@ -8,27 +8,27 @@ public struct WatchRegistration: Decodable, Sendable, Equatable {
 }
 
 public struct MailPushNotification: Sendable {
-    public let accountID: String
+    public let accountID: AccountID
     public let historyID: String?
-    public init(accountID: String, historyID: String? = nil) { self.accountID = accountID; self.historyID = historyID }
+    public init(accountID: AccountID, historyID: String? = nil) { self.accountID = accountID; self.historyID = historyID }
 }
 
 /// A relay carries account-scoped change hints only, never message bodies or OAuth tokens.
 /// Authenticate/account-authorize the relay connection in the app's implementation.
 public protocol PushNotificationRelay: Sendable {
-    func notifications(for accountID: String) async -> AsyncThrowingStream<MailPushNotification, any Error>
+    func notifications(for accountID: AccountID) async -> AsyncThrowingStream<MailPushNotification, any Error>
 }
 
-public protocol MailSyncSink: Sendable {
-    func cursor(for accountID: String) async throws -> SyncCursor?
+public protocol GmailSyncSink: Sendable {
+    func cursor(for accountID: AccountID) async throws -> GmailHistoryCursor?
     /// A checkpoint must be persisted only once every preceding event is durable.
-    func receive(_ event: MailSyncEvent, accountID: String) async throws
+    func receive(_ event: GmailSyncEvent, accountID: AccountID) async throws
 }
 
 /// Run in an app-owned Task. Polling remains active if the relay disconnects or drops hints.
 public actor GmailSyncCoordinator {
     private let client: GmailClient
-    private let sink: any MailSyncSink
+    private let sink: any GmailSyncSink
     private let pollingInterval: TimeInterval
     private let topicName: String?
     private let onError: @Sendable (any Error) async -> Void
@@ -37,7 +37,7 @@ public actor GmailSyncCoordinator {
     private var watchRenewedAt: Date?
     private var isRunning = false
 
-    public init(client: GmailClient, sink: any MailSyncSink, pollingInterval: TimeInterval = 60,
+    public init(client: GmailClient, sink: any GmailSyncSink, pollingInterval: TimeInterval = 60,
                 topicName: String? = nil, onError: @escaping @Sendable (any Error) async -> Void = { _ in }) {
         self.client = client; self.sink = sink; self.pollingInterval = max(1, pollingInterval)
         self.topicName = topicName; self.onError = onError

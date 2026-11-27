@@ -1,23 +1,23 @@
 import Foundation
 
-public struct SyncCursor: Codable, Sendable, Equatable {
-    public let accountID: String
+public struct GmailHistoryCursor: Codable, Sendable, Equatable {
+    public let accountID: AccountID
     public let historyID: String
-    public init(accountID: String, historyID: String) { self.accountID = accountID; self.historyID = historyID }
+    public init(accountID: AccountID, historyID: String) { self.accountID = accountID; self.historyID = historyID }
 }
 
-public enum SyncPhase: String, Codable, Sendable { case inbox, backfill, incremental }
+public enum GmailSyncPhase: String, Codable, Sendable { case inbox, backfill, incremental }
 
-public enum MailSyncEvent: Sendable, Equatable {
+public enum GmailSyncEvent: Sendable, Equatable {
     /// Begin a snapshot generation; do not delete the old cache at this point.
     case snapshotStarted
-    case upsert(messages: [MailMessage], phase: SyncPhase, processed: Int, estimatedTotal: Int?)
+    case upsert(messages: [GmailMessage], phase: GmailSyncPhase, processed: Int, estimatedTotal: Int?)
     case deleted(messageIDs: [String])
     /// All remote IDs were visited; the consumer may remove records unseen in this generation.
     case snapshotCompleted
     case historyExpired
     /// Persist atomically with all prior events, only after their writes succeed.
-    case checkpoint(SyncCursor)
+    case checkpoint(GmailHistoryCursor)
     case completed
 }
 
@@ -27,13 +27,13 @@ struct HistoryPage: Decodable, Sendable {
     let historyId: String
 }
 struct HistoryRecord: Decodable, Sendable {
-    let messages: [MailMessage]?
+    let messages: [GmailMessage]?
     let messagesAdded: [MessageChange]?
     let messagesDeleted: [MessageChange]?
     let labelsAdded: [LabelChange]?
     let labelsRemoved: [LabelChange]?
-    struct MessageChange: Decodable, Sendable { let message: MailMessage }
-    struct LabelChange: Decodable, Sendable { let message: MailMessage; let labelIds: [String]? }
+    struct MessageChange: Decodable, Sendable { let message: GmailMessage }
+    struct LabelChange: Decodable, Sendable { let message: GmailMessage; let labelIds: [String]? }
 }
 
 /// The async sink provides backpressure and a durable boundary without coupling to a database.
@@ -45,7 +45,7 @@ public struct GmailSyncEngine: Sendable {
         self.client = client; self.pageSize = min(500, max(1, pageSize)); self.parallelFetches = min(20, max(1, parallelFetches))
     }
 
-    public func sync(from cursor: SyncCursor? = nil, receive: @Sendable (MailSyncEvent) async throws -> Void) async throws {
+    public func sync(from cursor: GmailHistoryCursor? = nil, receive: @Sendable (GmailSyncEvent) async throws -> Void) async throws {
         if let cursor {
             guard cursor.accountID == client.accountID else { throw GmailError.invalidArgument("Sync cursor belongs to another account") }
             do {
@@ -78,7 +78,7 @@ public struct GmailSyncEngine: Sendable {
         try await receive(.completed)
     }
 
-    private func incremental(from historyID: String, receive: @Sendable (MailSyncEvent) async throws -> Void) async throws {
+    private func incremental(from historyID: String, receive: @Sendable (GmailSyncEvent) async throws -> Void) async throws {
         var pageToken: String?, latest = historyID, processed = 0
         repeat {
             try Task.checkCancellation()
@@ -102,19 +102,19 @@ public struct GmailSyncEngine: Sendable {
         try await receive(.checkpoint(.init(accountID: client.accountID, historyID: latest)))
     }
 
-    private func fetch(_ ids: [String]) async throws -> (messages: [MailMessage], deleted: [String]) {
-        var messages: [MailMessage] = [], deleted: [String] = []
+    private func fetch(_ ids: [String]) async throws -> (messages: [GmailMessage], deleted: [String]) {
+        var messages: [GmailMessage] = [], deleted: [String] = []
         // Bounded batches avoid a task per message across an entire mailbox.
         for offset in stride(from: 0, to: ids.count, by: parallelFetches) {
             let batch = Array(ids[offset..<min(offset + parallelFetches, ids.count)])
-            let results = try await withThrowingTaskGroup(of: (Int, MailMessage?).self) { group in
+            let results = try await withThrowingTaskGroup(of: (Int, GmailMessage?).self) { group in
                 for (index, id) in batch.enumerated() {
                     group.addTask {
                         do { return (index, try await client.getMessage(id: id)) }
                         catch GmailError.http(status: 404, message: _, retryAfter: _) { return (index, nil) }
                     }
                 }
-                var values: [(Int, MailMessage?)] = []
+                var values: [(Int, GmailMessage?)] = []
                 for try await value in group { values.append(value) }
                 return values.sorted { $0.0 < $1.0 }
             }

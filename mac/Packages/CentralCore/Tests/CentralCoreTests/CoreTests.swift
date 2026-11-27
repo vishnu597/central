@@ -34,3 +34,12 @@ import Testing
     #expect(MailProviderError.classify(URLError(.timedOut)) == .timedOut)
     #expect(MailProviderError.classify(MailProviderError.notFound) == .notFound)
 }
+
+@Test func addressListParsing() {
+    let parsed = EmailAddress.parseList(#""Doe, Jane" <jane@example.com>, bob@example.com, Team: a@x.com, Sam <b@x.com>; nope"#)
+    #expect(parsed == [
+        EmailAddress("jane@example.com", name: "Doe, Jane"), EmailAddress("bob@example.com"),
+        EmailAddress("a@x.com"), EmailAddress("b@x.com", name: "Sam"),
+    ])
+    #expect(EmailAddress.parse("carol@example.com (Carol)") == EmailAddress("carol@example.com", name: "Carol"))
+}

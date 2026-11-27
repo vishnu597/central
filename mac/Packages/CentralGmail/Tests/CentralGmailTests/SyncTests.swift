@@ -16,7 +16,7 @@ import Testing
     try await server.client().sync(from: .init(accountID: "account-a", historyID: "100")) { await sink.receive($0, accountID: "account-a") }
     let events = await sink.events
     #expect(events.contains(.deleted(messageIDs: ["gone", "m2"])))
-    let checkpoints = events.compactMap { event -> SyncCursor? in if case let .checkpoint(cursor) = event { return cursor }; return nil }
+    let checkpoints = events.compactMap { event -> GmailHistoryCursor? in if case let .checkpoint(cursor) = event { return cursor }; return nil }
     #expect(checkpoints == [.init(accountID: "account-a", historyID: "200")])
     #expect(events.last == .completed)
     #expect(!events.contains(.snapshotStarted))
@@ -45,7 +45,7 @@ import Testing
     let events = await sink.events
     #expect(events[0] == .historyExpired)
     #expect(events[1] == .snapshotStarted)
-    let phases = events.compactMap { event -> SyncPhase? in if case let .upsert(_, phase, _, _) = event { return phase }; return nil }
+    let phases = events.compactMap { event -> GmailSyncPhase? in if case let .upsert(_, phase, _, _) = event { return phase }; return nil }
     #expect(phases == [.inbox, .backfill, .backfill, .incremental])
     let requests = server.requests
     let inboxIndex = try #require(requests.firstIndex { query($0, "labelIds") == "INBOX" })
@@ -56,7 +56,7 @@ import Testing
 }
 
 private struct ClosedRelay: PushNotificationRelay {
-    func notifications(for accountID: String) async -> AsyncThrowingStream<MailPushNotification, any Error> {
+    func notifications(for accountID: AccountID) async -> AsyncThrowingStream<MailPushNotification, any Error> {
         AsyncThrowingStream { $0.finish() }
     }
 }
