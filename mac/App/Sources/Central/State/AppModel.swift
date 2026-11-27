@@ -136,9 +136,11 @@ final class AppModel {
             async let m = data.mailboxes()
             accounts = await a
             mailboxes = await m
+            // Live data with nothing connected yet: sign-in is the only useful first screen.
+            if connector != nil && accounts.isEmpty { onboardingVisible = true }
             await reloadList(resetCursor: true)
             runLaunchScene()
-            WindowSnapshot.runIfRequested { [weak self] in self?.panesHaveKeyboard ?? true }
+            WindowSnapshot.runIfRequested { self.panesHaveKeyboard }
         }
         let events = data.events()
         Task { [weak self] in

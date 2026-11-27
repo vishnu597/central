@@ -10,17 +10,38 @@ let package = Package(
     dependencies: [
         .package(path: "../Packages/CentralDesign"),
         .package(path: "../Packages/CentralCore"),
+        .package(path: "../Packages/CentralStore"),
+        .package(path: "../Packages/CentralSync"),
+        .package(path: "../Packages/CentralAuth"),
+        .package(path: "../Packages/CentralGmail"),
+        .package(path: "../Packages/CentralOutlook"),
     ],
     targets: [
+        // UI-facing models, the MailboxDataSource seam and the mock data source.
         .target(
             name: "CentralMail",
             dependencies: [.product(name: "CentralCore", package: "CentralCore")],
             path: "Sources/CentralMail"
         ),
+        // Composition: store + sync engine + providers + auth behind MailboxDataSource.
+        .target(
+            name: "CentralMailLive",
+            dependencies: [
+                "CentralMail",
+                .product(name: "CentralCore", package: "CentralCore"),
+                .product(name: "CentralStore", package: "CentralStore"),
+                .product(name: "CentralSync", package: "CentralSync"),
+                .product(name: "CentralAuth", package: "CentralAuth"),
+                .product(name: "CentralGmail", package: "CentralGmail"),
+                .product(name: "CentralOutlook", package: "CentralOutlook"),
+            ],
+            path: "Sources/CentralMailLive"
+        ),
         .executableTarget(
             name: "Central",
             dependencies: [
                 "CentralMail",
+                "CentralMailLive",
                 .product(name: "CentralDesign", package: "CentralDesign"),
             ],
             path: "Sources/Central"
@@ -29,6 +50,15 @@ let package = Package(
             name: "CentralMailTests",
             dependencies: ["CentralMail"],
             path: "Tests/CentralMailTests"
+        ),
+        .testTarget(
+            name: "CentralMailLiveTests",
+            dependencies: [
+                "CentralMail",
+                "CentralMailLive",
+                .product(name: "CentralSyncTesting", package: "CentralSync"),
+            ],
+            path: "Tests/CentralMailLiveTests"
         ),
     ],
     swiftLanguageModes: [.v6]
