@@ -12,6 +12,31 @@ public enum MailEvent: Sendable {
     /// Mailbox unread counts changed.
     case mailboxesChanged
     case outbox(OutboxItem)
+    /// Stored conversations changed (sync delivered mail or reconciled state). Reload visible lists.
+    case conversationsChanged
+    /// The account's credentials expired or were revoked. Its changes wait until it reconnects.
+    case authenticationRequired(AccountID)
+}
+
+/// Position after the last row of a page. Opaque to the UI.
+public struct ListCursor: Hashable, Sendable {
+    public let date: Date
+    public let token: Int64
+    public init(date: Date, token: Int64) {
+        self.date = date
+        self.token = token
+    }
+}
+
+/// One window of a conversation list, newest first.
+public struct ConversationPage: Sendable, Hashable {
+    public var items: [ConversationSummary]
+    /// Pass to the next `conversations(in:after:limit:)` call; `nil` when this is the last page.
+    public var next: ListCursor?
+    public init(items: [ConversationSummary], next: ListCursor?) {
+        self.items = items
+        self.next = next
+    }
 }
 
 public enum MailDataError: Error, Sendable, LocalizedError {
@@ -39,12 +64,17 @@ public enum MailDataError: Error, Sendable, LocalizedError {
 public protocol MailboxDataSource: AnyObject, Sendable {
     func accounts() async -> [Account]
     func mailboxes() async -> [Mailbox]
-    func conversations(in scope: MailboxScope) async -> [ConversationSummary]
+    /// A page of the list, read from the local store (keyset pagination).
+    func conversations(in scope: MailboxScope, after cursor: ListCursor?, limit: Int) async -> ConversationPage
     func conversation(_ id: ConversationKey) async throws -> ConversationDetail
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary]
 
     func enqueue(_ operation: MailOperation) async
     func retry(_ operation: OperationID) async
+    /// Reverts an enqueued operation through the sync engine (cancelling it outright while
+    /// it's still inside its grace window). Returns `false` if the source can't, in which
+    /// case the caller enqueues the inverse action itself.
+    func undo(_ operation: OperationID) async -> Bool
 
     func saveDraft(_ draft: ComposeDraft) async throws -> Date
     func discardDraft(_ id: DraftID) async
@@ -56,4 +86,31 @@ public protocol MailboxDataSource: AnyObject, Sendable {
 
     /// A single stream of background events. Call once.
     func events() -> AsyncStream<MailEvent>
+}
+
+extension MailboxDataSource {
+    /// Every conversation in a scope (all pages). For tests and small scopes only; the UI pages.
+    public func conversations(in scope: MailboxScope) async -> [ConversationSummary] {
+        var all: [ConversationSummary] = []
+        var cursor: ListCursor?
+        repeat {
+            let page = await conversations(in: scope, after: cursor, limit: 1_000)
+            all += page.items
+            cursor = page.next
+        } while cursor != nil
+        return all
+    }
+
+    public func undo(_ operation: OperationID) async -> Bool { false }
+}
+
+/// Signs accounts in. Implemented by the live environment; absent on mock data.
+@MainActor
+public protocol AccountConnecting: AnyObject {
+    /// Whether OAuth client IDs for `provider` are configured.
+    func isConfigured(_ provider: ProviderKind) -> Bool
+    /// What to tell the user when `provider` isn't configured.
+    func configurationHelp(_ provider: ProviderKind) -> String
+    /// Runs the browser sign-in, then adds the account and starts syncing it.
+    func connect(_ provider: ProviderKind) async throws -> Account
 }

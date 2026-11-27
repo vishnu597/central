@@ -8,6 +8,7 @@ struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     @State private var connecting: ProviderKind?
     @State private var connected: [ProviderKind] = []
+    @State private var problem: String?
 
     var body: some View {
         ZStack {
@@ -29,6 +30,17 @@ struct OnboardingView: View {
                 VStack(spacing: Space.s) {
                     connectRow(.gmail)
                     connectRow(.outlook)
+                    if let problem {
+                        Text(problem)
+                            .font(TypeScale.caption)
+                            .foregroundStyle(Palette.inkSecondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Space.m)
+                            .background(Palette.sunken, in: .central(Radius.m))
+                            .accessibilityLabel("Sign-in problem: \(problem)")
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: Space.m) {
@@ -41,7 +53,7 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(.central(.primary, size: .large))
                     .keyboardShortcut(.return, modifiers: [])
-                    .disabled(connected.isEmpty)
+                    .disabled(connected.isEmpty && model.accounts.isEmpty)
                     Text(connected.isEmpty
                          ? "You sign in with your browser, so Central never sees your password. Add more accounts later from the sidebar."
                          : "Your recent mail is ready. Older mail keeps syncing in the background, and search picks it up as it lands.")
@@ -58,7 +70,7 @@ struct OnboardingView: View {
 
     private func connectRow(_ provider: ProviderKind) -> some View {
         let accounts = model.accounts.filter { $0.provider == provider }
-        let isConnected = connected.contains(provider)
+        let isConnected = connected.contains(provider) || (model.connector != nil && !accounts.isEmpty)
         return HStack(spacing: Space.m) {
             Text(provider == .gmail ? "G" : "O")
                 .font(.system(size: 13, weight: .semibold, design: .serif))
@@ -98,13 +110,35 @@ struct OnboardingView: View {
     }
 
     private func connect(_ provider: ProviderKind) {
+        problem = nil
+        guard let connector = model.connector else {
+            // Mock data: simulated sign-in.
+            connecting = provider
+            Task {
+                try? await Task.sleep(for: .milliseconds(900))
+                withMotion(.quick) {
+                    connected.append(provider)
+                    connecting = nil
+                }
+            }
+            return
+        }
+        guard connector.isConfigured(provider) else {
+            problem = connector.configurationHelp(provider)
+            return
+        }
         connecting = provider
         Task {
-            // Mock sign-in; the real flow is OAuth with PKCE in the system browser.
-            try? await Task.sleep(for: .milliseconds(900))
-            withMotion(.quick) {
-                connected.append(provider)
+            do {
+                let account = try await connector.connect(provider)
+                await model.accountConnected(account)
+                withMotion(.quick) {
+                    if !connected.contains(provider) { connected.append(provider) }
+                    connecting = nil
+                }
+            } catch {
                 connecting = nil
+                problem = (error as? LocalizedError)?.errorDescription ?? "Couldn't connect: \(error)"
             }
         }
     }

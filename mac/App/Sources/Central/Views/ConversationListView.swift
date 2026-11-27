@@ -77,6 +77,7 @@ struct ConversationListView: View {
                             me: model.account(c.accountID)?.emailAddress
                         )
                         .id(c.id)
+                        .onAppear { model.loadMoreIfNeeded(c.id) }
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.xs, bottom: 0, trailing: Space.xs))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)

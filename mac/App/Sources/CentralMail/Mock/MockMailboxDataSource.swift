@@ -93,13 +93,20 @@ public actor MockMailboxDataSource: MailboxDataSource {
         }
     }
 
-    public func conversations(in scope: MailboxScope) -> [ConversationSummary] {
+    public func conversations(in scope: MailboxScope, after cursor: ListCursor?, limit: Int) -> ConversationPage {
         ensureBuilt()
         let targets = resolve(scope)
-        return order.compactMap { id in
-            guard let c = store[id] else { return nil }
-            return targets.contains(where: { $0.accountID == c.accountID && belongs(c, to: $0) }) ? c : nil
+        // The mock pages by position in its newest-first order.
+        let start = cursor.map { Int($0.token) } ?? 0
+        var items: [ConversationSummary] = []
+        var index = start
+        while index < order.count, items.count < limit {
+            if let c = store[order[index]], targets.contains(where: { $0.accountID == c.accountID && belongs(c, to: $0) }) {
+                items.append(c)
+            }
+            index += 1
         }
+        return ConversationPage(items: items, next: index < order.count ? ListCursor(date: .distantPast, token: Int64(index)) : nil)
     }
 
     public func conversation(_ id: ConversationKey) throws -> ConversationDetail {
