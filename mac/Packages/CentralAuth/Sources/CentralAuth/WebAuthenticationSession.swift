@@ -26,14 +26,8 @@ public final class WebAuthenticationSession: NSObject, OAuthAuthorizing, ASWebAu
             try await withCheckedThrowingContinuation { continuation in
                 self.authorizationID = authorizationID
                 self.continuation = continuation
-                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] url, error in
-                    Task { @MainActor in
-                        if let url { self?.finish(.success(url), id: authorizationID) }
-                        else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                            self?.finish(.failure(OAuthError.cancelled), id: authorizationID)
-                        } else { self?.finish(.failure(error ?? OAuthError.invalidCallback), id: authorizationID) }
-                    }
-                }
+                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme,
+                                                         completionHandler: Self.completionHandler(for: self, id: authorizationID))
                 self.session = session
                 session.presentationContextProvider = self
                 session.prefersEphemeralWebBrowserSession = prefersEphemeralSession
@@ -45,6 +39,25 @@ public final class WebAuthenticationSession: NSObject, OAuthAuthorizing, ASWebAu
                 self?.session?.cancel()
                 self?.finish(.failure(CancellationError()), id: authorizationID)
             }
+        }
+    }
+
+    /// AuthenticationServices calls the completion handler on a background queue. A closure
+    /// written inline in this `@MainActor` class is inferred to be main-actor isolated under
+    /// Swift 6, and the compiler inserts a runtime executor check at its entry, so the app
+    /// traps (`dispatch_assert_queue_fail` / EXC_BREAKPOINT) the moment the browser hands
+    /// the callback URL back. Building the handler in a `nonisolated` context makes it a
+    /// plain `@Sendable` closure that hops to the main actor itself.
+    private nonisolated static func completionHandler(
+        for owner: WebAuthenticationSession, id: UUID
+    ) -> @Sendable (URL?, (any Error)?) -> Void {
+        { [weak owner] url, error in
+            let result: Result<URL, any Error>
+            if let url { result = .success(url) }
+            else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                result = .failure(OAuthError.cancelled)
+            } else { result = .failure(error ?? OAuthError.invalidCallback) }
+            Task { @MainActor in owner?.finish(result, id: id) }
         }
     }
 
