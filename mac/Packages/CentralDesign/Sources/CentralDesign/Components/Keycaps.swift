@@ -19,9 +19,9 @@ public struct Keycap: View {
             .background {
                 ZStack {
                     RoundedRectangle.central(Radius.xs)
-                        .fill(emphasized ? Palette.marigold : Palette.raised)
+                        .fill(emphasized ? Palette.onMarigold.opacity(0.1) : Palette.raised)
                     RoundedRectangle.central(Radius.xs)
-                        .strokeBorder(emphasized ? Color.clear : Palette.ruleStrong, lineWidth: 0.5)
+                        .strokeBorder(emphasized ? Palette.onMarigold.opacity(0.25) : Palette.ruleStrong, lineWidth: 0.5)
                 }
                 // A 1pt bottom lip makes it read as a key, not a badge.
                 .shadow(color: Palette.ruleStrong.opacity(emphasized ? 0 : 0.9), radius: 0, x: 0, y: 1)

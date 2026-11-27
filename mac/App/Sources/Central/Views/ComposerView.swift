@@ -1,0 +1,217 @@
+import CentralDesign
+import CentralMail
+import SwiftUI
+
+struct ComposerView: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var composer: ComposerModel
+    @FocusState private var field: Field?
+
+    enum Field: Hashable { case to, cc, subject, body }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(Palette.rule).frame(height: 1)
+            fromRow
+            fieldRow("To", text: $composer.toText, field: .to) {
+                if !composer.showCc {
+                    Button("Cc") { composer.showCc = true; field = .cc }
+                        .buttonStyle(.central(.quiet, size: .small))
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+            }
+            if composer.showCc {
+                fieldRow("Cc", text: $composer.ccText, field: .cc) { EmptyView() }
+            }
+            subjectRow
+            TextEditor(text: $composer.draft.body)
+                .font(.system(size: TypeScale.readingCSSSize))
+                .foregroundStyle(Palette.ink)
+                .scrollContentBackground(.hidden)
+                .lineSpacing(3)
+                .focused($field, equals: .body)
+                .padding(.horizontal, Space.l - 5)
+                .padding(.top, Space.m)
+                .frame(maxHeight: .infinity)
+                .accessibilityLabel("Message body")
+            if !composer.draft.attachments.isEmpty {
+                attachments
+            }
+            footer
+        }
+        .frame(width: 600, height: 500)
+        .raisedSurface(radius: Radius.l)
+        .onAppear { field = composer.draft.to.isEmpty ? .to : .body }
+        .onChange(of: field) { old, _ in
+            if old == .to || old == .cc { composer.commitRecipients() }
+        }
+        .onChange(of: composer.toText) { _, _ in composer.commitRecipients() }
+        .onChange(of: composer.ccText) { _, _ in composer.commitRecipients() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(composer.title)
+    }
+
+    private var header: some View {
+        HStack(spacing: Space.s) {
+            Text(composer.title)
+                .font(TypeScale.title)
+                .foregroundStyle(Palette.ink)
+            Spacer()
+            SaveIndicator(state: composer.saveState)
+            IconButton(.close, label: "Close and keep draft", shortcut: ["esc"]) { model.closeComposer() }
+        }
+        .padding(.leading, Space.l)
+        .padding(.trailing, Space.s)
+        .frame(height: 44)
+    }
+
+    private var fromRow: some View {
+        HStack(spacing: Space.m) {
+            label("From")
+            Menu {
+                ForEach(model.accounts) { account in
+                    Button {
+                        composer.draft.fromAccountID = account.id
+                    } label: {
+                        Text("\(account.displayName) — \(account.email)")
+                    }
+                }
+            } label: {
+                if let account = model.account(composer.draft.fromAccountID) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Palette.hue(account.hue)).frame(width: 6, height: 6)
+                        Text(account.email).font(TypeScale.body).foregroundStyle(Palette.ink)
+                        ProviderTag(account.provider.displayName)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(Palette.inkTertiary)
+                    }
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Send from")
+            Spacer()
+        }
+        .padding(.horizontal, Space.l)
+        .frame(height: 36)
+        .bottomRule()
+    }
+
+    private func fieldRow<Trailing: View>(_ title: String, text: Binding<String>, field f: Field, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: Space.m) {
+            label(title)
+            TextField("", text: text, prompt: Text(f == .to ? "Name or address, separated by commas" : "").foregroundStyle(Palette.inkTertiary))
+                .textFieldStyle(.plain)
+                .font(TypeScale.body)
+                .focused($field, equals: f)
+                .accessibilityLabel(title)
+            trailing()
+        }
+        .padding(.horizontal, Space.l)
+        .frame(height: 36)
+        .bottomRule()
+    }
+
+    private var subjectRow: some View {
+        HStack(spacing: Space.m) {
+            label("Subject")
+            TextField("", text: $composer.draft.subject)
+                .textFieldStyle(.plain)
+                .font(TypeScale.bodyStrong)
+                .focused($field, equals: .subject)
+                .accessibilityLabel("Subject")
+        }
+        .padding(.horizontal, Space.l)
+        .frame(height: 38)
+        .bottomRule()
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(TypeScale.callout)
+            .foregroundStyle(Palette.inkTertiary)
+            .frame(width: 50, alignment: .leading)
+            .accessibilityHidden(true)
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: Space.s) {
+                ForEach(composer.draft.attachments) { a in
+                    HStack(spacing: 6) {
+                        Icon(.attachment, size: 10).foregroundStyle(Palette.inkTertiary)
+                        Text(a.filename).font(TypeScale.callout).foregroundStyle(Palette.ink).lineLimit(1)
+                        Text(Formatting.bytes(a.byteCount)).font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                        Button { composer.removeAttachment(a.id) } label: {
+                            Icon(.close, size: 8, weight: .bold).foregroundStyle(Palette.inkTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(a.filename)")
+                    }
+                    .padding(.horizontal, Space.s)
+                    .frame(height: 26)
+                    .background(Palette.sunken, in: .central(Radius.s))
+                }
+            }
+            .padding(.horizontal, Space.l)
+        }
+        .scrollIndicators(.never)
+        .padding(.vertical, Space.s)
+    }
+
+    private var footer: some View {
+        HStack(spacing: Space.s) {
+            Button { composer.commitRecipients(); model.send(composer) } label: {
+                HStack(spacing: 6) {
+                    Text(model.isOnline ? "Send" : "Send later")
+                    KeyCombo(["cmd", "return"], emphasized: true)
+                }
+            }
+            .buttonStyle(.central(.primary))
+            .keyboardShortcut(.return, modifiers: .command)
+            IconButton(.attachment, label: "Attach files", shortcut: ["shift", "cmd", "a"]) { composer.addAttachments() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+            if let problem = composer.problem {
+                Text(problem)
+                    .font(TypeScale.caption)
+                    .foregroundStyle(Palette.brick)
+                    .transition(.opacity)
+            } else if !model.isOnline {
+                Text("You're offline. It will send when you reconnect.")
+                    .font(TypeScale.caption)
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+            Spacer()
+            IconButton(.trash, label: "Discard draft") { model.discardComposer() }
+        }
+        .padding(.horizontal, Space.m)
+        .frame(height: 52)
+        .topRule()
+    }
+}
+
+private struct SaveIndicator: View {
+    let state: ComposerModel.SaveState
+
+    var body: some View {
+        HStack(spacing: 5) {
+            switch state {
+            case .unsaved:
+                EmptyView()
+            case .saving:
+                PendingGlyph(size: 9)
+                Text("Saving").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+            case .saved(let date):
+                Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
+                Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+            case .failed:
+                Icon(.failed, size: 10).foregroundStyle(Palette.brick)
+                Text("Not saved — still on this Mac").font(TypeScale.mono).foregroundStyle(Palette.brick)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
