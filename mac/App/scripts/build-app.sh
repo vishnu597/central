@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Builds Central.app from the SwiftPM package.
+#   scripts/build-app.sh            # release build → build/Central.app
+#   scripts/build-app.sh debug      # debug build
+#   scripts/build-app.sh release --open
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+CONFIG="${1:-release}"
+OPEN="${2:-}"
+
+echo "▸ Building Central ($CONFIG)"
+swift build -c "$CONFIG" --product Central
+BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+
+APP="build/Central.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN_DIR/Central" "$APP/Contents/MacOS/Central"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+# SwiftPM resource bundles, if any target ever adds resources.
+find "$BIN_DIR" -maxdepth 1 -name "*.bundle" -exec cp -R {} "$APP/Contents/Resources/" \;
+
+echo "▸ Rendering icon"
+ICONSET="build/AppIcon.iconset"
+rm -rf "$ICONSET"
+swift scripts/make-icon.swift "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+echo "▸ Signing (ad hoc)"
+codesign --force --deep --sign - "$APP" >/dev/null
+
+echo "✓ $APP"
+if [[ "$OPEN" == "--open" ]]; then open "$APP"; fi
