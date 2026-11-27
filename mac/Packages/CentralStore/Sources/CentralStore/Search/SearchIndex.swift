@@ -1,3 +1,4 @@
+import CentralCore
 import GRDB
 
 /// Explicit maintenance of the `message_fts` FTS5 index.

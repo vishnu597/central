@@ -1,13 +1,19 @@
 # Central for Mac: the app
 
 The SwiftUI front end for Central: a three-pane, keyboard-first mail client for
-Gmail and Outlook. It runs on an in-memory mock data source for now. The real
-store and sync engine plug in behind the same protocol later.
+Gmail and Outlook. By default it runs on the real stack (CentralStore, CentralSync,
+CentralGmail/CentralOutlook, CentralAuth), composed in `CentralMailLive`. An in-memory
+mock data source sits behind the same `MailboxDataSource` protocol for demos, snapshot
+scenes and UI tests (`-CentralMockData YES`). See [`../README.md`](../README.md) for how
+the packages fit together and what still needs live validation.
 
 ```
 mac/App
-├── Package.swift            SwiftPM: Central (executable), CentralMail (models + data seam)
+├── Package.swift            SwiftPM: Central (executable), CentralMail (models + data seam),
+│                            CentralMailLive (composition of the real packages)
 ├── Sources/CentralMail      Models, SearchQuery parser, MailboxDataSource protocol, Mock/
+├── Sources/CentralMailLive  MailEnvironment, LiveMailboxDataSource, MailSyncCoordinator,
+│                            AuthConfiguration, LiveLaunch (+ deferred data source, sign-in)
 ├── Sources/Central          The app
 │   ├── CentralApp.swift     Scene, window, menu bar (mirrors the command table)
 │   ├── State/               AppModel, Commands, KeyRouter, PaletteModel, ComposerModel
@@ -30,7 +36,7 @@ cd mac/App
 scripts/build-app.sh                 # release build → build/Central.app
 scripts/build-app.sh debug --open    # debug build, then launch it
 swift run Central                    # run the bare executable (no bundle/icon)
-swift test                           # CentralMail tests (search parser, mock data source)
+swift test                           # CentralMail tests + CentralMailLive integration tests
 (cd ../Packages/CentralDesign && swift test)
 ```
 
@@ -45,7 +51,10 @@ All of these are ordinary `UserDefaults` keys, so you can pass them as arguments
 
 | Key | Effect |
 | --- | --- |
+| `-CentralMockData YES` | Use the in-memory mock instead of real accounts. Implied by `-CentralScene` and `-CentralSnapshot`. |
 | `-CentralMockConversations 20000` | Size of the mock corpus (default 6,000). |
+| `-CentralDataDirectory /path` | Where the live store lives (default `~/Library/Application Support/Central`). |
+| `-CentralGoogleClientID …`, `-CentralMicrosoftClientID …` | OAuth public-client IDs for sign-in; see [`../README.md`](../README.md#oauth-configuration). |
 | `-CentralAppearance light\|dark\|system` | Force an appearance. You can also use View ▸ Appearance. |
 | `-CentralOnboarded NO` | Show first-run onboarding again. |
 | `-CentralScene <name>` | Open in a prepared state: `palette`, `composer`, `search`, `offline`, `focus`, `newsletter`, `bulk`, `undo`, `failure`, `shortcuts`, `onboarding`, `sidebar`, `outlook`. |

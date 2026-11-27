@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -33,15 +34,17 @@ enum MailReader {
                 WHERE cf.role = ?\(accountClause)\(cursorClause)
                 ORDER BY cf.lastMessageDate DESC, cf.conversationId DESC LIMIT ?
                 """
-        case .allMail(let account), .starredOrFlagged(let account):
+        case .allMail(let account), .starredOrFlagged(let account), .archived(let account):
             var accountClause = ""
             if let account { accountClause = " AND c.accountId = ?"; args.append(account) }
             var extra = ""
             if case .starredOrFlagged = scope { extra = " AND (c.isStarred OR c.isFlagged)" }
+            var excluded = "'trash', 'spam'"
+            if case .archived = scope { excluded += ", 'inbox'" }
             addCursor("c.lastMessageDate", "c.id")
             sql = """
                 SELECT c.* FROM conversation c
-                WHERE NOT EXISTS (SELECT 1 FROM conversationFolder x WHERE x.conversationId = c.id AND x.role IN ('trash', 'spam'))
+                WHERE NOT EXISTS (SELECT 1 FROM conversationFolder x WHERE x.conversationId = c.id AND x.role IN (\(excluded)))
                 \(accountClause)\(extra)\(cursorClause)
                 ORDER BY c.lastMessageDate DESC, c.id DESC LIMIT ?
                 """
@@ -50,14 +53,14 @@ enum MailReader {
         return try Conversation.fetchAll(db, sql: sql, arguments: StatementArguments(args))
     }
 
-    static func messages(_ db: Database, conversationID: ConversationID) throws -> [Message] {
+    static func messages(_ db: Database, conversationID: ConversationRowID) throws -> [Message] {
         try Message.filter(Column("conversationId") == conversationID)
             .order(Column("internalDate"), Column("id"))
             .fetchAll(db)
     }
 
-    static func messageIDs(_ db: Database, providerIDs: [String], accountID: AccountID) throws -> [String: MessageID] {
-        var result: [String: MessageID] = [:]
+    static func messageIDs(_ db: Database, providerIDs: [String], accountID: AccountID) throws -> [String: MessageRowID] {
+        var result: [String: MessageRowID] = [:]
         for chunk in providerIDs.chunked(500) {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT providerMessageId, id FROM message
@@ -68,16 +71,16 @@ enum MailReader {
         return result
     }
 
-    static func messageIDs(_ db: Database, conversationIDs: [ConversationID]) throws -> [MessageID] {
-        var result: [MessageID] = []
+    static func messageIDs(_ db: Database, conversationIDs: [ConversationRowID]) throws -> [MessageRowID] {
+        var result: [MessageRowID] = []
         for chunk in conversationIDs.chunked(500) {
-            result += try MessageID.fetchAll(db, sql: "SELECT id FROM message WHERE conversationId IN (\(databaseQuestionMarks(count: chunk.count)))",
+            result += try MessageRowID.fetchAll(db, sql: "SELECT id FROM message WHERE conversationId IN (\(databaseQuestionMarks(count: chunk.count)))",
                                              arguments: StatementArguments(Array(chunk)))
         }
         return result
     }
 
-    static func unreadCounts(_ db: Database, accountID: AccountID?) throws -> [FolderID: Int] {
+    static func unreadCounts(_ db: Database, accountID: AccountID?) throws -> [FolderRowID: Int] {
         var sql = """
             SELECT cf.folderId AS folderId, COUNT(*) AS n FROM conversationFolder cf
             WHERE cf.isUnread = 1
@@ -85,7 +88,7 @@ enum MailReader {
         var args: [any DatabaseValueConvertible] = []
         if let accountID { sql += " AND cf.accountId = ?"; args.append(accountID) }
         sql += " GROUP BY cf.folderId"
-        var result: [FolderID: Int] = [:]
+        var result: [FolderRowID: Int] = [:]
         for row in try Row.fetchAll(db, sql: sql, arguments: StatementArguments(args)) {
             result[row["folderId"]] = row["n"]
         }

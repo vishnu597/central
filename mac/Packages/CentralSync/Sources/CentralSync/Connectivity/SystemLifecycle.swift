@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 public enum LifecycleEvent: String, Sendable, Hashable {

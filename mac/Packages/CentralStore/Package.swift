@@ -9,12 +9,13 @@ let package = Package(
         .executable(name: "CentralStoreBenchmark", targets: ["CentralStoreBenchmark"]),
     ],
     dependencies: [
+        .package(path: "../CentralCore"),
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.6.0"),
     ],
     targets: [
         .target(
             name: "CentralStore",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift")]
+            dependencies: ["CentralCore", .product(name: "GRDB", package: "GRDB.swift")]
         ),
         .executableTarget(
             name: "CentralStoreBenchmark",

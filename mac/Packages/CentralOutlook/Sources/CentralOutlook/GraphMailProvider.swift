@@ -1,15 +1,15 @@
 import Foundation
 
-public struct GraphMailProvider: MailProvider, Sendable {
+public struct GraphMailProvider: GraphMailAPI, Sendable {
     let transport: GraphTransport
     let sendCoordinator: SendCoordinator
     public static let summaryFields = "id,conversationId,parentFolderId,subject,bodyPreview,from,sender,toRecipients,ccRecipients,receivedDateTime,sentDateTime,lastModifiedDateTime,isRead,isDraft,hasAttachments,categories,flag,internetMessageId,changeKey"
     public static let detailFields = summaryFields + ",body,uniqueBody,replyTo,bccRecipients,internetMessageHeaders"
     public static let correlationHeader = "x-central-operation-id"
 
-    public init(tokens: any AccessTokenProviding, session: URLSession = .shared,
-                baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!, retry: RetryPolicy = .init()) throws {
-        transport = try .init(baseURL: baseURL, tokens: tokens, session: session, retry: retry)
+    public init(accountID: AccountID, tokens: any AccessTokenProvider, session: URLSession = .shared,
+                baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!, retry: GraphRetryPolicy = .init()) throws {
+        transport = try .init(baseURL: baseURL, accountID: accountID, tokens: tokens, session: session, retry: retry)
         sendCoordinator = SendCoordinator()
     }
     func get<T: Decodable>(_ type: T.Type, path: String, query: [URLQueryItem] = [],
@@ -22,22 +22,22 @@ public struct GraphMailProvider: MailProvider, Sendable {
         try Wire.decoder().decode(type, from: await transport.request(transport.url(path), method: "POST",
                                 body: Wire.encoder().encode(body), safety: safety).data)
     }
-    public func profile() async throws -> MailProfile {
-        try await get(MailProfile.self, path: "me", query: [.init(name: "$select", value: "id,displayName,mail,userPrincipalName")])
+    public func profile() async throws -> GraphProfile {
+        try await get(GraphProfile.self, path: "me", query: [.init(name: "$select", value: "id,displayName,mail,userPrincipalName")])
     }
-    public func folder(_ folder: WellKnownFolder) async throws -> MailFolder { try await self.folder(id: folder.rawValue) }
-    public func folder(id: String) async throws -> MailFolder {
-        try await get(MailFolder.self, path: "me/mailFolders/\(GraphTransport.segment(id))")
+    public func folder(_ folder: WellKnownFolder) async throws -> GraphFolder { try await self.folder(id: folder.rawValue) }
+    public func folder(id: String) async throws -> GraphFolder {
+        try await get(GraphFolder.self, path: "me/mailFolders/\(GraphTransport.segment(id))")
     }
-    public func folders(recursive: Bool = true) async throws -> [MailFolder] {
-        var result: [MailFolder] = []; var parents: [String?] = [nil]; var visited = Set<String>()
+    public func folders(recursive: Bool = true) async throws -> [GraphFolder] {
+        var result: [GraphFolder] = []; var parents: [String?] = [nil]; var visited = Set<String>()
         while !parents.isEmpty {
             try Task.checkCancellation()
             let parent = parents.removeLast()
             let path = parent.map { "me/mailFolders/\(GraphTransport.segment($0))/childFolders" } ?? "me/mailFolders"
             var next: URL?; var seen = Set<URL>()
             repeat {
-                let page = try await get(MailPage<MailFolder>.self, path: path,
+                let page = try await get(GraphPage<GraphFolder>.self, path: path,
                                          query: [.init(name: "includeHiddenFolders", value: "true"), .init(name: "$top", value: "100")], continuation: next)
                 for folder in page.value where visited.insert(folder.id).inserted {
                     result.append(folder)
@@ -50,39 +50,39 @@ public struct GraphMailProvider: MailProvider, Sendable {
         return result
     }
     /// Categories require MailboxSettings.Read in addition to the mail scopes (see README).
-    public func categories() async throws -> [MailCategory] {
-        var values: [MailCategory] = []; var next: URL?; var seen = Set<URL>()
+    public func categories() async throws -> [GraphCategory] {
+        var values: [GraphCategory] = []; var next: URL?; var seen = Set<URL>()
         repeat {
-            let page = try await get(MailPage<MailCategory>.self, path: "me/outlook/masterCategories", continuation: next)
+            let page = try await get(GraphPage<GraphCategory>.self, path: "me/outlook/masterCategories", continuation: next)
             values += page.value; next = page.nextLink
             if let next, !seen.insert(next).inserted { throw OutlookError.invalidResponse("Category paging loop") }
         } while next != nil
         return values
     }
     public func messages(folderID: String = WellKnownFolder.inbox.rawValue, pageSize: Int = 50,
-                         continuation: URL? = nil) async throws -> MailPage<MailMessage> {
+                         continuation: URL? = nil) async throws -> GraphPage<GraphMessage> {
         guard (1...1000).contains(pageSize) else { throw OutlookError.invalidArgument("pageSize must be 1...1000") }
-        return try await get(MailPage<MailMessage>.self, path: "me/mailFolders/\(GraphTransport.segment(folderID))/messages",
+        return try await get(GraphPage<GraphMessage>.self, path: "me/mailFolders/\(GraphTransport.segment(folderID))/messages",
                              query: [.init(name: "$select", value: Self.summaryFields), .init(name: "$top", value: String(pageSize)),
                                      .init(name: "$orderby", value: "receivedDateTime desc")], continuation: continuation)
     }
-    public func message(id: String, format: BodyFormat = .html) async throws -> MailMessage {
-        try await get(MailMessage.self, path: "me/messages/\(GraphTransport.segment(id))",
+    public func message(id: String, format: BodyFormat = .html) async throws -> GraphMessage {
+        try await get(GraphMessage.self, path: "me/messages/\(GraphTransport.segment(id))",
                       query: [.init(name: "$select", value: Self.detailFields)],
                       headers: ["Prefer": "IdType=\"ImmutableId\", outlook.body-content-type=\"\(format.rawValue)\""])
     }
-    public func conversation(id: String, continuation: URL? = nil, pageSize: Int = 50) async throws -> MailPage<MailMessage> {
+    public func conversation(id: String, continuation: URL? = nil, pageSize: Int = 50) async throws -> GraphPage<GraphMessage> {
         guard (1...1000).contains(pageSize) else { throw OutlookError.invalidArgument("pageSize must be 1...1000") }
-        return try await get(MailPage<MailMessage>.self, path: "me/messages", query: [
+        return try await get(GraphPage<GraphMessage>.self, path: "me/messages", query: [
             .init(name: "$select", value: Self.summaryFields), .init(name: "$top", value: String(pageSize)),
             .init(name: "$filter", value: "conversationId eq '\(id.replacingOccurrences(of: "'", with: "''"))'")
         ], continuation: continuation)
     }
-    public func mutate(messageID: String, mutation: MessageMutation) async throws -> MailMessage? {
+    public func mutate(messageID: String, mutation: MessageMutation) async throws -> GraphMessage? {
         let action = try mutationRequest(messageID: messageID, mutation: mutation)
         let response = try await transport.request(transport.url(action.path), method: action.method,
                                                   body: action.body.map { try Wire.encoder().encode($0) }, safety: action.safety)
-        return response.data.isEmpty ? nil : try Wire.decoder().decode(MailMessage.self, from: response.data)
+        return response.data.isEmpty ? nil : try Wire.decoder().decode(GraphMessage.self, from: response.data)
     }
     func mutationRequest(messageID: String, mutation: MessageMutation) throws -> MutationRequest {
         let path = "me/messages/\(GraphTransport.segment(messageID))"
@@ -101,27 +101,27 @@ public struct GraphMailProvider: MailProvider, Sendable {
         case .permanentDelete: return .init(path: path + "/permanentDelete", method: "POST", body: nil, safety: .never)
         }
     }
-    public func restoreFromDeletedItems(messageID: String, destinationID: String = "inbox") async throws -> MailMessage? {
+    public func restoreFromDeletedItems(messageID: String, destinationID: String = "inbox") async throws -> GraphMessage? {
         let trash = try await folder(.deleteditems)
         let current = try await message(id: messageID)
         guard current.parentFolderId == trash.id else { throw OutlookError.invalidArgument("Message is not in Deleted Items") }
         return try await mutate(messageID: messageID, mutation: .restore(to: destinationID))
     }
-    public func createDraft(_ content: DraftContent, correlationID: String) async throws -> MailMessage {
+    public func createDraft(_ content: DraftContent, correlationID: String) async throws -> GraphMessage {
         try validateCorrelation(correlationID)
         guard case .object(var fields) = try Wire.json(content) else { throw OutlookError.invalidResponse("Draft encoding") }
         fields["internetMessageHeaders"] = .array([.object(["name": .string(Self.correlationHeader), "value": .string(correlationID)])])
-        return try await post(MailMessage.self, path: "me/messages", body: .object(fields))
+        return try await post(GraphMessage.self, path: "me/messages", body: .object(fields))
     }
-    public func updateDraft(id: String, content: DraftContent) async throws -> MailMessage {
+    public func updateDraft(id: String, content: DraftContent) async throws -> GraphMessage {
         let response = try await transport.request(transport.url("me/messages/\(GraphTransport.segment(id))"), method: "PATCH",
                                                   body: Wire.encoder().encode(content))
-        return try Wire.decoder().decode(MailMessage.self, from: response.data)
+        return try Wire.decoder().decode(GraphMessage.self, from: response.data)
     }
     public enum ResponseKind: String, Sendable { case reply = "createReply", replyAll = "createReplyAll", forward = "createForward" }
-    public func createResponseDraft(messageID: String, kind: ResponseKind, comment: String = "") async throws -> MailMessage {
+    public func createResponseDraft(messageID: String, kind: ResponseKind, comment: String = "") async throws -> GraphMessage {
         // Graph headers are read-only on updates. Response drafts are reconciled using the persisted immutable draft ID.
-        try await post(MailMessage.self, path: "me/messages/\(GraphTransport.segment(messageID))/\(kind.rawValue)",
+        try await post(GraphMessage.self, path: "me/messages/\(GraphTransport.segment(messageID))/\(kind.rawValue)",
                        body: .object(["comment": .string(comment)]))
     }
     /// Low-level one-shot API. Prefer `send(operationID:ledger:)` for the durable operation queue.
@@ -134,7 +134,7 @@ public struct GraphMailProvider: MailProvider, Sendable {
             _ = try await transport.request(transport.url("me/sendMail"), method: "POST", body: Wire.encoder().encode(
                 JSONValue.object(["message": .object(fields), "saveToSentItems": .bool(true)])), safety: .never)
         } catch let error as GraphHTTPError where error.status < 500 && error.status != 408 { throw error }
-        catch let error as ReauthenticationRequired { throw error }
+        catch let error as OAuthError { throw error }
         catch { throw OutlookError.sendOutcomeUnknown }
     }
     public func send(operationID: String, ledger: any SendLedger) async throws -> SendOutcome {
@@ -204,7 +204,7 @@ extension GraphMailProvider {
                     let headers = item.headers?.reduce(into: [String: String]()) { $0[$1.key.lowercased()] = $1.value }
                     let error = (200..<300).contains(item.status) ? nil : GraphHTTPError(status: item.status,
                         code: item.body?["error"]?["code"]?.string, message: item.body?["error"]?["message"]?.string,
-                        requestID: headers?["request-id"], retryAfter: RetryPolicy.retryAfter(headers?["retry-after"]))
+                        requestID: headers?["request-id"], retryAfter: GraphRetryPolicy.retryAfter(headers?["retry-after"]))
                     results.append(.init(id: item.id, status: item.status, body: item.body, error: error))
                 }
             } catch {

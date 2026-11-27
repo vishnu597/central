@@ -40,7 +40,7 @@ final class MockServer: @unchecked Sendable {
         lock.withLock { recorded.append(request) }
         return try handler(request)
     }
-    func client(tokens: any AccessTokenProvider = TestTokens(), retryPolicy: RetryPolicy = .init(initialDelay: 0),
+    func client(tokens: any AccessTokenProvider = TestTokens(), retryPolicy: GmailRetryPolicy = .init(initialDelay: 0),
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in }) -> GmailClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockProtocol.self]
@@ -74,16 +74,16 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
 
 actor TestTokens: AccessTokenProvider {
     private(set) var refreshCount = 0
-    func accessToken(for accountID: String) -> String { "initial-token" }
-    func refreshAccessToken(for accountID: String, rejectedToken: String) -> String { refreshCount += 1; return "fresh-token" }
+    func accessToken(for accountID: AccountID) -> String { "initial-token" }
+    func refreshAccessToken(for accountID: AccountID, rejectedToken: String) -> String { refreshCount += 1; return "fresh-token" }
 }
 
-actor RecordingSink: MailSyncSink {
-    private(set) var events: [MailSyncEvent] = []
-    private var saved: SyncCursor?
-    init(cursor: SyncCursor? = nil) { saved = cursor }
-    func cursor(for accountID: String) -> SyncCursor? { saved }
-    func receive(_ event: MailSyncEvent, accountID: String) {
+actor RecordingSink: GmailSyncSink {
+    private(set) var events: [GmailSyncEvent] = []
+    private var saved: GmailHistoryCursor?
+    init(cursor: GmailHistoryCursor? = nil) { saved = cursor }
+    func cursor(for accountID: AccountID) -> GmailHistoryCursor? { saved }
+    func receive(_ event: GmailSyncEvent, accountID: AccountID) {
         events.append(event)
         if case let .checkpoint(cursor) = event { saved = cursor }
     }

@@ -5,9 +5,9 @@ let package = Package(
     name: "CentralGmail",
     platforms: [.macOS(.v15)],
     products: [.library(name: "CentralGmail", targets: ["CentralGmail"])],
-    dependencies: [.package(path: "../CentralAuth")],
+    dependencies: [.package(path: "../CentralCore"), .package(path: "../CentralAuth")],
     targets: [
-        .target(name: "CentralGmail", dependencies: ["CentralAuth"]),
+        .target(name: "CentralGmail", dependencies: ["CentralCore", "CentralAuth"]),
         .testTarget(name: "CentralGmailTests", dependencies: ["CentralGmail", "CentralAuth"], resources: [.copy("Fixtures")])
     ],
     swiftLanguageModes: [.v6]

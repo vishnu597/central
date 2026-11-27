@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MailAttachment: Codable, Sendable, Equatable, Identifiable {
+public struct GraphAttachment: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let type: String?
     public let name: String?
@@ -23,7 +23,7 @@ public struct MailAttachment: Codable, Sendable, Equatable, Identifiable {
         case type = "@odata.type"
     }
     /// Resolve against sanitized HTML without fetching remote tracking resources. CID matching is case-sensitive.
-    public static func inlineAttachment(forCID cid: String, in attachments: [MailAttachment]) -> MailAttachment? {
+    public static func inlineAttachment(forCID cid: String, in attachments: [GraphAttachment]) -> GraphAttachment? {
         let value = cid.hasPrefix("cid:") ? String(cid.dropFirst(4)) : cid
         let normalized = (value.removingPercentEncoding ?? value).trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
         return attachments.first { $0.isInline == true && $0.contentId?.trimmingCharacters(in: CharacterSet(charactersIn: "<>")) == normalized }
@@ -45,16 +45,16 @@ public struct UploadProgress: Sendable, Equatable {
     public let session: AttachmentUploadSession
 }
 public struct UploadReceipt: Sendable, Equatable {
-    public let attachment: MailAttachment?
+    public let attachment: GraphAttachment?
     public let location: String?
 }
 
 extension GraphMailProvider {
-    public func attachments(messageID: String) async throws -> [MailAttachment] {
+    public func attachments(messageID: String) async throws -> [GraphAttachment] {
         let path = "me/messages/\(GraphTransport.segment(messageID))/attachments"
-        var result: [MailAttachment] = []; var next: URL?; var seen = Set<URL>()
+        var result: [GraphAttachment] = []; var next: URL?; var seen = Set<URL>()
         repeat {
-            let page = try await get(MailPage<MailAttachment>.self, path: path,
+            let page = try await get(GraphPage<GraphAttachment>.self, path: path,
                 query: [.init(name: "$select", value: "id,name,contentType,size,isInline,contentId")], continuation: next)
             result += page.value; next = page.nextLink
             if let next, !seen.insert(next).inserted { throw OutlookError.invalidResponse("Attachment paging loop") }
@@ -62,8 +62,8 @@ extension GraphMailProvider {
         return result
     }
     /// File attachment returns base64-decoded contentBytes; item attachment expands its structured item.
-    public func attachment(messageID: String, attachmentID: String, expandItem: Bool = false) async throws -> MailAttachment {
-        try await get(MailAttachment.self, path: attachmentPath(messageID, attachmentID),
+    public func attachment(messageID: String, attachmentID: String, expandItem: Bool = false) async throws -> GraphAttachment {
+        try await get(GraphAttachment.self, path: attachmentPath(messageID, attachmentID),
                       query: expandItem ? [.init(name: "$expand", value: "microsoft.graph.itemAttachment/item")] : [])
     }
     /// Raw file bytes, or MIME for an attached Outlook item. Reference attachments don't support $value.
@@ -71,17 +71,17 @@ extension GraphMailProvider {
         try await transport.download(transport.url(attachmentPath(messageID, attachmentID) + "/$value"), to: destination)
     }
     public func addFileAttachment(draftID: String, name: String, data: Data, contentType: String = "application/octet-stream",
-                                  contentID: String? = nil) async throws -> MailAttachment {
+                                  contentID: String? = nil) async throws -> GraphAttachment {
         guard data.count < Self.smallAttachmentLimit else { throw OutlookError.invalidArgument("Use an upload session for files of 3 MB or more") }
         var fields: [String: JSONValue] = ["@odata.type": .string("#microsoft.graph.fileAttachment"), "name": .string(name),
             "contentType": .string(contentType), "contentBytes": .string(data.base64EncodedString()), "isInline": .bool(contentID != nil)]
         fields["contentId"] = contentID.map(JSONValue.string)
-        return try await post(MailAttachment.self, path: "me/messages/\(GraphTransport.segment(draftID))/attachments", body: .object(fields))
+        return try await post(GraphAttachment.self, path: "me/messages/\(GraphTransport.segment(draftID))/attachments", body: .object(fields))
     }
     /// Creates an attached Outlook message/event/contact from a caller-supplied typed JSON object.
-    public func addItemAttachment(draftID: String, name: String, item: JSONValue) async throws -> MailAttachment {
+    public func addItemAttachment(draftID: String, name: String, item: JSONValue) async throws -> GraphAttachment {
         guard case .object = item else { throw OutlookError.invalidArgument("An attached Outlook item must be a JSON object") }
-        return try await post(MailAttachment.self, path: "me/messages/\(GraphTransport.segment(draftID))/attachments", body: .object([
+        return try await post(GraphAttachment.self, path: "me/messages/\(GraphTransport.segment(draftID))/attachments", body: .object([
             "@odata.type": .string("#microsoft.graph.itemAttachment"), "name": .string(name), "item": item]))
     }
     public func removeAttachment(draftID: String, attachmentID: String) async throws {
@@ -131,7 +131,7 @@ extension GraphMailProvider {
                 guard end == size else { throw OutlookError.invalidResponse("Upload completed before all bytes were sent") }
                 session.nextExpectedRanges = []
                 try await onProgress(.init(uploadedBytes: Int64(size), totalBytes: Int64(size), session: session))
-                return .init(attachment: try? Wire.decoder().decode(MailAttachment.self, from: response.data), location: response.headers["location"])
+                return .init(attachment: try? Wire.decoder().decode(GraphAttachment.self, from: response.data), location: response.headers["location"])
             }
             let status = try Wire.decoder().decode(UploadStatus.self, from: response.data)
             session = .init(uploadUrl: session.uploadUrl, expirationDateTime: status.expirationDateTime, nextExpectedRanges: status.nextExpectedRanges)

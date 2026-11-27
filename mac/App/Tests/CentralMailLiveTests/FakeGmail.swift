@@ -1,0 +1,173 @@
+import CentralAuth
+import Foundation
+
+/// A small stateful Gmail REST server behind a URLProtocol (same approach as
+/// CentralGmail's tests), so the real `GmailClient`/`GmailMailProvider` run unmodified.
+final class FakeGmail: @unchecked Sendable {
+    struct Message {
+        var id: String
+        var threadID: String
+        var labels: Set<String>
+        var from: String
+        var to: String
+        var subject: String
+        var body: String
+        var date: Date
+    }
+
+    let host = UUID().uuidString.lowercased() + ".test"
+    let email: String
+    private let lock = NSLock()
+    private var messages: [String: Message] = [:]
+    private var historyID = 100
+    private var mutations: [(path: String, body: [String: Any])] = []
+
+    init(email: String = "me@example.com") {
+        self.email = email
+        FakeGmailProtocol.register(self)
+    }
+
+    var session: URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeGmailProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    var baseURL: URL { URL(string: "https://\(host)/gmail/v1/users/me")! }
+
+    func add(_ message: Message) { lock.withLock { messages[message.id] = message; historyID += 1 } }
+
+    func labels(ofThread thread: String) -> Set<String> {
+        lock.withLock { messages.values.filter { $0.threadID == thread }.reduce(into: Set()) { $0.formUnion($1.labels) } }
+    }
+
+    /// Thread mutation requests seen so far (`modify`/`trash` paths).
+    var mutationPaths: [String] { lock.withLock { mutations.map(\.path) } }
+
+    // MARK: Routing
+
+    func respond(to request: URLRequest, body: Data) -> (Int, Data) {
+        let path = request.url!.path.replacingOccurrences(of: "/gmail/v1/users/me", with: "")
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let parts = path.split(separator: "/").map(String.init)
+        return lock.withLock { () -> (Int, Data) in
+            switch (request.httpMethod ?? "GET", parts.first, parts.count) {
+            case ("GET", "profile", 1):
+                return json(["emailAddress": email, "messagesTotal": messages.count, "threadsTotal": messages.count,
+                             "historyId": String(historyID)])
+            case ("GET", "labels", 1):
+                return json(["labels": ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "STARRED", "UNREAD", "IMPORTANT"]
+                    .map { ["id": $0, "name": $0, "type": "system"] } + [["id": "Label_1", "name": "Receipts", "type": "user"]]])
+            case ("GET", "messages", 1):
+                let label = query.first { $0.name == "labelIds" }?.value
+                let ids = messages.values.filter { label == nil || $0.labels.contains(label!) }
+                    .sorted { $0.date > $1.date }.map { ["id": $0.id, "threadId": $0.threadID] }
+                return json(["messages": ids, "resultSizeEstimate": ids.count])
+            case ("GET", "messages", 2):
+                guard let message = messages[parts[1]] else { return (404, Data("{}".utf8)) }
+                return json(full(message))
+            case ("GET", "history", 1):
+                return json(["historyId": String(historyID)])
+            case ("POST", "threads", 3) where parts[2] == "modify":
+                let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+                let add = object["addLabelIds"] as? [String] ?? [], remove = object["removeLabelIds"] as? [String] ?? []
+                mutations.append((path, object))
+                for (id, var message) in messages where message.threadID == parts[1] {
+                    message.labels.formUnion(add)
+                    message.labels.subtract(remove)
+                    messages[id] = message
+                }
+                historyID += 1
+                return json(["id": parts[1]])
+            case ("POST", "threads", 3) where parts[2] == "trash" || parts[2] == "untrash":
+                mutations.append((path, [:]))
+                for (id, var message) in messages where message.threadID == parts[1] {
+                    if parts[2] == "trash" { message.labels.insert("TRASH"); message.labels.remove("INBOX") }
+                    else { message.labels.remove("TRASH") }
+                    messages[id] = message
+                }
+                historyID += 1
+                return json(["id": parts[1]])
+            default:
+                return (404, Data(#"{"error":{"code":404,"message":"not found"}}"#.utf8))
+            }
+        }
+    }
+
+    private func full(_ m: Message) -> [String: Any] {
+        let date = DateFormatter.rfc2822.string(from: m.date)
+        let encoded = Data(m.body.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        return [
+            "id": m.id, "threadId": m.threadID, "labelIds": Array(m.labels).sorted(), "snippet": String(m.body.prefix(80)),
+            "historyId": String(historyID), "internalDate": String(Int64(m.date.timeIntervalSince1970 * 1000)), "sizeEstimate": 500,
+            "payload": [
+                "partId": "", "mimeType": "text/plain",
+                "headers": [
+                    ["name": "From", "value": m.from], ["name": "To", "value": m.to], ["name": "Subject", "value": m.subject],
+                    ["name": "Date", "value": date], ["name": "Message-ID", "value": "<\(m.id)@example.com>"],
+                    ["name": "Content-Type", "value": "text/plain; charset=UTF-8"],
+                ],
+                "body": ["size": m.body.utf8.count, "data": encoded],
+            ] as [String: Any],
+        ]
+    }
+
+    private func json(_ object: Any) -> (Int, Data) {
+        (200, (try? JSONSerialization.data(withJSONObject: object)) ?? Data())
+    }
+}
+
+private extension DateFormatter {
+    static let rfc2822: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        return f
+    }()
+}
+
+final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var servers: [String: FakeGmail] = [:]
+    static func register(_ server: FakeGmail) { lock.withLock { servers[server.host] = server } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let host = request.url?.host, let server = Self.lock.withLock({ Self.servers[host] }) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        let (status, data) = server.respond(to: request, body: body)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+actor StaticTokens: AccessTokenProvider {
+    func accessToken(for accountID: AccountID) -> String { "test-token" }
+    func refreshAccessToken(for accountID: AccountID, rejectedToken: String) -> String { "test-token-2" }
+}
+
+actor MemoryCredentials: CredentialStore {
+    private var values: [String: OAuthCredential] = [:]
+    func load(accountID: String) -> OAuthCredential? { values[accountID] }
+    func save(_ credential: OAuthCredential, accountID: String) { values[accountID] = credential }
+    func delete(accountID: String) { values[accountID] = nil }
+}

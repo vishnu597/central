@@ -15,7 +15,7 @@ final class ComposerModel: Identifiable {
     }
 
     let data: any MailboxDataSource
-    var draft: Draft { didSet { if draft != oldValue { scheduleSave() } } }
+    var draft: ComposeDraft { didSet { if draft != oldValue { scheduleSave() } } }
     var toText: String
     var ccText: String
     var showCc: Bool
@@ -26,7 +26,7 @@ final class ComposerModel: Identifiable {
     private let draftID: DraftID
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    init(draft: Draft, data: any MailboxDataSource) {
+    init(draft: ComposeDraft, data: any MailboxDataSource) {
         self.draft = draft
         self.data = data
         self.draftID = draft.id
@@ -65,7 +65,7 @@ final class ComposerModel: Identifiable {
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            draft.attachments.append(DraftAttachment(filename: url.lastPathComponent, byteCount: size, fileURL: url))
+            draft.attachments.append(ComposeAttachment(filename: url.lastPathComponent, byteCount: size, fileURL: url))
         }
     }
 

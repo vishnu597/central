@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 import Testing
@@ -23,7 +24,7 @@ import Testing
         #expect(child.parentId == parent.id)
         #expect(try await f.store.folder(role: .inbox, accountID: f.me.id)?.providerId == "INBOX")
         // Renaming via upsert keeps the id.
-        let renamed = try await f.store.upsertFolders([NewFolder(providerId: "Label_1", name: "Work", kind: .label)], accountID: f.me.id)
+        let renamed = try await f.store.upsertFolders([RemoteFolder(providerId: "Label_1", name: "Work", kind: .label)], accountID: f.me.id)
         #expect(renamed[0].id == parent.id)
         #expect(renamed[0].name == "Work")
     }
@@ -34,7 +35,7 @@ import Testing
             msg("m1", thread: "t1", from: alex, subject: "Budget review", body: "Can you look at the budget?", date: daysAgo(3)),
             msg("m2", thread: "t1", from: meAddr, to: [alex], subject: "Re: Budget review", body: "Sure, will do", date: daysAgo(2), read: true, labels: ["SENT"]),
             msg("m3", thread: "t1", from: sam, subject: "Re: Budget review", body: "Adding Sam", date: daysAgo(1),
-                attachments: [NewAttachment(providerAttachmentId: "a1", filename: "q3.xlsx", sizeBytes: 1200)]),
+                attachments: [RemoteAttachment(providerAttachmentId: "a1", filename: "q3.xlsx", sizeBytes: 1200)]),
         ], accountID: f.me.id)
         #expect(ids.count == 3)
         let conv = try #require(try await f.store.conversation(providerThreadID: "t1", accountID: f.me.id))
@@ -95,7 +96,7 @@ import Testing
         let f = try await Fixture.make()
         let ids = try await f.store.upsertMessages([
             msg("m1", from: alex, subject: "Files", body: "see attached", date: daysAgo(1),
-                attachments: [NewAttachment(providerAttachmentId: "att-1", filename: "../../evil/report.pdf", mimeType: "application/pdf", sizeBytes: 3)]),
+                attachments: [RemoteAttachment(providerAttachmentId: "att-1", filename: "../../evil/report.pdf", mimeType: "application/pdf", sizeBytes: 3)]),
         ], accountID: f.me.id)
         var attachment = try #require(try await f.store.attachments(messageID: ids[0]).first)
         #expect(attachment.downloadState == .notDownloaded)
@@ -114,7 +115,7 @@ import Testing
         // Re-sync of the same message preserves the cached download.
         _ = try await f.store.upsertMessages([
             msg("m1", from: alex, subject: "Files", body: "see attached", date: daysAgo(1), read: true,
-                attachments: [NewAttachment(providerAttachmentId: "att-1", filename: "../../evil/report.pdf", mimeType: "application/pdf", sizeBytes: 3)]),
+                attachments: [RemoteAttachment(providerAttachmentId: "att-1", filename: "../../evil/report.pdf", mimeType: "application/pdf", sizeBytes: 3)]),
         ], accountID: f.me.id)
         #expect(try await f.store.attachment(id: attachment.id!)?.downloadState == .downloaded)
 

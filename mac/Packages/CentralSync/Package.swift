@@ -10,9 +10,11 @@ let package = Package(
         // tests in this and other packages, and for SwiftUI previews.
         .library(name: "CentralSyncTesting", targets: ["CentralSyncTesting"]),
     ],
+    dependencies: [.package(path: "../CentralCore")],
     targets: [
         .target(
             name: "CentralSync",
+            dependencies: ["CentralCore"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(

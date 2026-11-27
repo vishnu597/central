@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// What the server told us that contradicts an operation.

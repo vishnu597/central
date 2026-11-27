@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// The local store's write surface for optimistic updates. Implemented by the store

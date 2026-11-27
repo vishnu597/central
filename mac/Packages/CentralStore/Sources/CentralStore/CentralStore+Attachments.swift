@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -28,26 +29,26 @@ enum AttachmentFiles {
 }
 
 extension CentralStore {
-    public func attachments(messageID: MessageID) async throws -> [Attachment] {
+    public func attachments(messageID: MessageRowID) async throws -> [Attachment] {
         try await dbPool.read { db in
             try Attachment.filter(Column("messageId") == messageID).order(Column("id")).fetchAll(db)
         }
     }
 
-    public func attachment(id: AttachmentID) async throws -> Attachment? {
+    public func attachment(id: AttachmentRowID) async throws -> Attachment? {
         try await dbPool.read { db in try Attachment.fetchOne(db, key: id) }
     }
 
     /// Marks an attachment as downloading (UI shows progress state).
-    public func markAttachmentDownloading(id: AttachmentID) async throws {
+    public func markAttachmentDownloading(id: AttachmentRowID) async throws {
         try await setAttachmentState(id: id, state: .downloading, error: nil)
     }
 
-    public func markAttachmentDownloadFailed(id: AttachmentID, error: String) async throws {
+    public func markAttachmentDownloadFailed(id: AttachmentRowID, error: String) async throws {
         try await setAttachmentState(id: id, state: .failed, error: error)
     }
 
-    private func setAttachmentState(id: AttachmentID, state: AttachmentDownloadState, error: String?) async throws {
+    private func setAttachmentState(id: AttachmentRowID, state: AttachmentDownloadState, error: String?) async throws {
         try await dbPool.write { db in
             guard var attachment = try Attachment.fetchOne(db, key: id) else { throw CentralStoreError.attachmentNotFound(id) }
             attachment.downloadState = state
@@ -58,7 +59,7 @@ extension CentralStore {
 
     /// Writes downloaded content to the lazy cache and marks the attachment downloaded.
     @discardableResult
-    public func storeAttachmentContent(_ data: Data, id: AttachmentID) async throws -> URL {
+    public func storeAttachmentContent(_ data: Data, id: AttachmentRowID) async throws -> URL {
         let root = rootURL
         return try await dbPool.write { db in
             guard var attachment = try Attachment.fetchOne(db, key: id) else { throw CentralStoreError.attachmentNotFound(id) }
@@ -77,7 +78,7 @@ extension CentralStore {
 
     /// Cached file URL if the content is on disk. If the file vanished (cache purge) the
     /// row is reset to `.notDownloaded` and `nil` is returned.
-    public func cachedAttachmentURL(id: AttachmentID) async throws -> URL? {
+    public func cachedAttachmentURL(id: AttachmentRowID) async throws -> URL? {
         let root = rootURL
         return try await dbPool.write { db -> URL? in
             guard var attachment = try Attachment.fetchOne(db, key: id) else { throw CentralStoreError.attachmentNotFound(id) }
@@ -123,7 +124,7 @@ extension CentralStore {
         }
     }
 
-    public func draft(id: DraftID) async throws -> Draft? {
+    public func draft(id: DraftRowID) async throws -> Draft? {
         try await dbPool.read { db in try Draft.fetchOne(db, key: id) }
     }
 
@@ -144,14 +145,14 @@ extension CentralStore {
         }
     }
 
-    public func updateDraftSendState(id: DraftID, _ state: DraftSendState, error: String? = nil) async throws {
+    public func updateDraftSendState(id: DraftRowID, _ state: DraftSendState, error: String? = nil) async throws {
         try await dbPool.write { db in
             try db.execute(sql: "UPDATE draft SET sendState = ?, lastError = ?, updatedAt = ? WHERE id = ?",
                            arguments: [state.rawValue, error, Date().timeIntervalSince1970, id])
         }
     }
 
-    public func deleteDraft(id: DraftID) async throws {
+    public func deleteDraft(id: DraftRowID) async throws {
         _ = try await dbPool.write { db in try Draft.deleteOne(db, key: id) }
     }
 }

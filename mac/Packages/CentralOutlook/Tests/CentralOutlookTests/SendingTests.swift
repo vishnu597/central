@@ -43,7 +43,7 @@ struct SendingTests {
         #expect(try await h.provider.send(operationID: "op", ledger: ledger) == .uncertain)
         #expect(await ledger.record(operationID: "op")?.state == .uncertain)
         // A fresh provider models process restart; the durable ledger must still prevent another POST.
-        let restarted = try GraphMailProvider(tokens: h.tokens, session: h.session)
+        let restarted = try GraphMailProvider(accountID: "outlook-test", tokens: h.tokens, session: h.session)
         #expect(try await restarted.send(operationID: "op", ledger: ledger) == .uncertain)
         #expect(await h.scenario.requests.filter { $0.httpMethod == "POST" }.count == 1)
         await h.done()

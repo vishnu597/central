@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MailAddress: Sendable, Codable, Equatable {
+public struct GmailAddress: Sendable, Codable, Equatable {
     public let address: String
     public let displayName: String?
     public init(_ address: String, displayName: String? = nil) throws {
@@ -14,7 +14,7 @@ public struct MailAddress: Sendable, Codable, Equatable {
     }
 }
 
-public struct OutgoingAttachment: Sendable, Codable, Equatable {
+public struct GmailOutgoingAttachment: Sendable, Codable, Equatable {
     public var filename: String
     public var mimeType: String
     public var data: Data
@@ -27,21 +27,21 @@ public struct OutgoingAttachment: Sendable, Codable, Equatable {
 
 /// Persist this (especially messageID), or the resulting wire data, before enqueuing a send.
 public struct OutgoingMail: Sendable, Codable {
-    public var from: MailAddress
-    public var to: [MailAddress]
-    public var cc: [MailAddress]
-    public var bcc: [MailAddress]
+    public var from: GmailAddress
+    public var to: [GmailAddress]
+    public var cc: [GmailAddress]
+    public var bcc: [GmailAddress]
     public var subject: String
     public var plainText: String?
     public var html: String?
-    public var attachments: [OutgoingAttachment]
+    public var attachments: [GmailOutgoingAttachment]
     public var messageID: String
     public var date: Date
     public var inReplyTo: String?
     public var references: [String]
 
-    public init(from: MailAddress, to: [MailAddress], cc: [MailAddress] = [], bcc: [MailAddress] = [],
-                subject: String, plainText: String? = nil, html: String? = nil, attachments: [OutgoingAttachment] = [],
+    public init(from: GmailAddress, to: [GmailAddress], cc: [GmailAddress] = [], bcc: [GmailAddress] = [],
+                subject: String, plainText: String? = nil, html: String? = nil, attachments: [GmailOutgoingAttachment] = [],
                 messageID: String = "<\(UUID().uuidString.lowercased())@central.local>", date: Date = Date(),
                 inReplyTo: String? = nil, references: [String] = []) {
         self.from = from; self.to = to; self.cc = cc; self.bcc = bcc
@@ -63,8 +63,8 @@ public enum MessageBuilder {
         try validateID(mail.messageID)
         if let reply = mail.inReplyTo { try validateID(reply) }
         for reference in mail.references { try validateID(reference) }
-        // Revalidate decoded Codable values as well as those created by MailAddress.init.
-        for address in [mail.from] + mail.to + mail.cc + mail.bcc { _ = try MailAddress(address.address, displayName: address.displayName) }
+        // Revalidate decoded Codable values as well as those created by GmailAddress.init.
+        for address in [mail.from] + mail.to + mail.cc + mail.bcc { _ = try GmailAddress(address.address, displayName: address.displayName) }
         for attachment in mail.attachments {
             try validateHeader(attachment.filename)
             guard attachment.mimeType.range(of: #"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$"#, options: .regularExpression) != nil else {
@@ -111,7 +111,7 @@ public enum MessageBuilder {
             throw GmailError.invalidArgument("Invalid Message-ID")
         }
     }
-    private static func address(_ mailbox: MailAddress) -> String {
+    private static func address(_ mailbox: GmailAddress) -> String {
         guard let name = mailbox.displayName, !name.isEmpty else { return mailbox.address }
         return encodedWords(name) + " <\(mailbox.address)>"
     }
@@ -140,7 +140,7 @@ public enum MessageBuilder {
     private static func textPart(_ text: String, type: String) -> String {
         "Content-Type: \(type); charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Lines(Data(normalized(text).utf8)) + "\r\n"
     }
-    private static func attachmentPart(_ attachment: OutgoingAttachment) -> String {
+    private static func attachmentPart(_ attachment: GmailOutgoingAttachment) -> String {
         // RFC 2231 continuation segments keep long Unicode filenames inside the line limit.
         let encoded = attachment.filename.utf8.map { String(format: "%%%02X", $0) }
         var segments: [String] = []

@@ -29,7 +29,7 @@ extension AppModel {
         for mb in mailboxes {
             let accountName = account(mb.accountID)?.displayName ?? ""
             entries.append(PaletteEntry(
-                id: "go-\(mb.accountID.raw)-\(mb.id)", title: "Go to \(mb.name)", subtitle: accountName,
+                id: "go-\(mb.accountID.rawValue)-\(mb.id)", title: "Go to \(mb.name)", subtitle: accountName,
                 icon: Self.icon(for: mb.role), keys: [], keyStyle: .chord, group: "Mailboxes",
                 run: { [weak self] in self?.go(to: .mailbox(mb.accountID, mb.id)); self?.focus(.list) }))
         }

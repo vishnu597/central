@@ -116,9 +116,9 @@ private struct AccountSection: View {
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
             .padding(.top, Space.l)
-            .accessibilityLabel("\(account.displayName), \(account.provider.displayName), \(account.email)")
+            .accessibilityLabel("\(account.displayName), \(account.provider.displayName), \(account.emailAddress)")
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            .help(account.email)
+            .help(account.emailAddress)
 
             if !collapsed {
                 ForEach(model.primaryMailboxes(account.id)) { mb in

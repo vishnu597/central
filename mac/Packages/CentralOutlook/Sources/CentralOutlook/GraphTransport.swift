@@ -22,7 +22,7 @@ public enum OutlookError: Error, Sendable, Equatable {
     case sendOutcomeUnknown, draftCorrelationMismatch
 }
 
-public struct RetryPolicy: Sendable {
+public struct GraphRetryPolicy: Sendable {
     public var maximumRetries: Int
     public var baseDelay: TimeInterval
     public var maximumBackoff: TimeInterval
@@ -67,15 +67,16 @@ enum RetrySafety: Sendable { case idempotent, never }
 
 struct GraphTransport: Sendable {
     let baseURL: URL
-    let tokens: any AccessTokenProviding
+    let accountID: AccountID
+    let tokens: any AccessTokenProvider
     let session: URLSession
-    let retry: RetryPolicy
+    let retry: GraphRetryPolicy
     private let redirects = NoRedirects()
 
-    init(baseURL: URL, tokens: any AccessTokenProviding, session: URLSession, retry: RetryPolicy) throws {
+    init(baseURL: URL, accountID: AccountID, tokens: any AccessTokenProvider, session: URLSession, retry: GraphRetryPolicy) throws {
         guard baseURL.scheme == "https", baseURL.host != nil, baseURL.user == nil, baseURL.password == nil,
               baseURL.query == nil, baseURL.fragment == nil else { throw OutlookError.invalidURL }
-        self.baseURL = baseURL; self.tokens = tokens; self.session = session; self.retry = retry
+        self.baseURL = baseURL; self.accountID = accountID; self.tokens = tokens; self.session = session; self.retry = retry
     }
     static func segment(_ raw: String) -> String {
         raw.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")) ?? ""
@@ -114,7 +115,7 @@ struct GraphTransport: Sendable {
         try FileManager.default.moveItem(at: result.0, to: destination)
     }
     private func makeRequest(_ url: URL, method: String, body: Data?, headers: [String: String],
-                             authenticated: Bool, forceRefresh: Bool) async throws -> URLRequest {
+                             authenticated: Bool, rejectedToken: String?) async throws -> (URLRequest, String?) {
         if authenticated { try validate(url) }
         else {
             guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw OutlookError.invalidURL }
@@ -122,24 +123,32 @@ struct GraphTransport: Sendable {
         var request = URLRequest(url: url); request.httpMethod = method; request.httpBody = body
         request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var token: String?
         if authenticated {
-            request.setValue("Bearer \(try await tokens.accessToken(forceRefresh: forceRefresh))", forHTTPHeaderField: "Authorization")
+            // A rejected token is handed back so concurrent 401s share one refresh (CentralAuth).
+            let bearer = if let rejectedToken {
+                try await tokens.refreshAccessToken(for: accountID, rejectedToken: rejectedToken)
+            } else {
+                try await tokens.accessToken(for: accountID)
+            }
+            token = bearer
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             request.setValue("IdType=\"ImmutableId\"", forHTTPHeaderField: "Prefer")
         }
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        return request
+        return (request, token)
     }
     private func perform<T: Sendable>(
         _ url: URL, method: String, body: Data?, headers: [String: String], safety: RetrySafety, authenticated: Bool,
         execute: (URLRequest) async throws -> (T, URLResponse)
     ) async throws -> (T, HTTPURLResponse) {
-        var attempt = 0; var refreshed = false; var forceNextRefresh = false
+        var attempt = 0; var refreshed = false; var rejectedToken: String?
         while true {
             try Task.checkCancellation()
-            let request = try await makeRequest(url, method: method, body: body, headers: headers,
-                                                authenticated: authenticated, forceRefresh: forceNextRefresh)
-            forceNextRefresh = false
+            let (request, token) = try await makeRequest(url, method: method, body: body, headers: headers,
+                                                         authenticated: authenticated, rejectedToken: rejectedToken)
+            rejectedToken = nil
             let (value, response) = try await execute(request)
             guard let http = response as? HTTPURLResponse else { throw OutlookError.invalidResponse("Non-HTTP response") }
             if (200..<300).contains(http.statusCode) { return (value, http) }
@@ -151,8 +160,8 @@ struct GraphTransport: Sendable {
                 try? FileManager.default.removeItem(at: file)
             } else { errorData = nil }
             if authenticated && http.statusCode == 401 {
-                if refreshed { throw ReauthenticationRequired(reason: "Microsoft Graph rejected the refreshed access token") }
-                refreshed = true; forceNextRefresh = true; continue
+                if refreshed { throw OAuthError.reauthenticationRequired(accountID: accountID, reason: .rejectedByProvider) }
+                refreshed = true; rejectedToken = token ?? ""; continue
             }
             let error = Self.error(http, data: errorData)
             if safety == .idempotent && error.isThrottled && attempt < retry.maximumRetries {
@@ -167,7 +176,7 @@ struct GraphTransport: Sendable {
         return GraphHTTPError(status: response.statusCode, code: json?["error"]?["code"]?.string,
                               message: json?["error"]?["message"]?.string,
                               requestID: response.value(forHTTPHeaderField: "request-id"),
-                              retryAfter: RetryPolicy.retryAfter(response.value(forHTTPHeaderField: "Retry-After")))
+                              retryAfter: GraphRetryPolicy.retryAfter(response.value(forHTTPHeaderField: "Retry-After")))
     }
 }
 
