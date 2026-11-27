@@ -1,0 +1,201 @@
+import GRDB
+
+/// Versioned schema. Never edit a shipped migration; append a new one.
+enum CentralSchema {
+    static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        #if DEBUG
+        migrator.eraseDatabaseOnSchemaChange = false
+        #endif
+
+        migrator.registerMigration("v1_core") { db in
+            try db.create(table: "account") { t in
+                t.primaryKey("id", .text)
+                t.column("provider", .text).notNull()
+                t.column("emailAddress", .text).notNull()
+                t.column("displayName", .text).notNull().defaults(to: "")
+                t.column("aliases", .jsonText).notNull().defaults(to: "[]")
+                t.column("createdAt", .double).notNull()
+                t.column("sortOrder", .integer).notNull().defaults(to: 0)
+            }
+
+            try db.create(table: "folder") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.column("providerId", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("role", .text)
+                t.column("isSystem", .boolean).notNull().defaults(to: false)
+                t.column("parentId", .integer).references("folder", onDelete: .setNull)
+                t.uniqueKey(["accountId", "providerId"])
+            }
+            try db.create(index: "folder_on_role", on: "folder", columns: ["role"])
+
+            try db.create(table: "conversation") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.column("providerThreadId", .text).notNull()
+                t.column("subject", .text).notNull().defaults(to: "")
+                t.column("snippet", .text).notNull().defaults(to: "")
+                t.column("firstMessageDate", .double).notNull()
+                t.column("lastMessageDate", .double).notNull()
+                t.column("messageCount", .integer).notNull().defaults(to: 0)
+                t.column("unreadCount", .integer).notNull().defaults(to: 0)
+                t.column("hasAttachments", .boolean).notNull().defaults(to: false)
+                t.column("isStarred", .boolean).notNull().defaults(to: false)
+                t.column("isFlagged", .boolean).notNull().defaults(to: false)
+                t.column("participants", .jsonText).notNull().defaults(to: "[]")
+                t.column("lastSender", .jsonText)
+                t.column("lastMessageIsFromMe", .boolean).notNull().defaults(to: false)
+                t.column("lastInboundDate", .double)
+                t.column("lastOutboundDate", .double)
+                t.uniqueKey(["accountId", "providerThreadId"])
+            }
+            try db.create(index: "conversation_on_date", on: "conversation", columns: ["lastMessageDate"])
+            try db.create(index: "conversation_on_account_date", on: "conversation", columns: ["accountId", "lastMessageDate"])
+
+            try db.create(table: "message") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.belongsTo("conversation", onDelete: .cascade).notNull()
+                t.column("providerMessageId", .text).notNull()
+                t.column("providerThreadId", .text).notNull()
+                t.column("rfc822MessageId", .text)
+                t.column("inReplyTo", .text)
+                t.column("references", .jsonText).notNull().defaults(to: "[]")
+                t.column("fromName", .text)
+                t.column("fromAddress", .text)
+                t.column("toRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("ccRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("bccRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("replyTo", .jsonText).notNull().defaults(to: "[]")
+                t.column("subject", .text).notNull().defaults(to: "")
+                t.column("snippet", .text).notNull().defaults(to: "")
+                t.column("bodyText", .text)
+                t.column("sanitizedHTMLPath", .text)
+                t.column("internalDate", .double).notNull()
+                t.column("isRead", .boolean).notNull().defaults(to: false)
+                t.column("isStarred", .boolean).notNull().defaults(to: false)
+                t.column("isFlagged", .boolean).notNull().defaults(to: false)
+                t.column("isDraft", .boolean).notNull().defaults(to: false)
+                t.column("isFromMe", .boolean).notNull().defaults(to: false)
+                t.column("hasAttachments", .boolean).notNull().defaults(to: false)
+                t.column("sizeBytes", .integer)
+                t.column("headers", .jsonText).notNull().defaults(to: "[]")
+                t.uniqueKey(["accountId", "providerMessageId"])
+            }
+            try db.create(index: "message_on_conversation_date", on: "message", columns: ["conversationId", "internalDate"])
+            try db.create(index: "message_on_date", on: "message", columns: ["internalDate"])
+            try db.create(index: "message_on_account_date", on: "message", columns: ["accountId", "internalDate"])
+
+            // Label/folder membership. Gmail: many per message; Outlook: one.
+            try db.create(table: "messageFolder") { t in
+                t.belongsTo("message", onDelete: .cascade).notNull()
+                t.belongsTo("folder", onDelete: .cascade).notNull()
+                t.primaryKey(["messageId", "folderId"])
+            }
+            try db.create(index: "messageFolder_on_folder", on: "messageFolder", columns: ["folderId"])
+
+            // Denormalized conversation <-> folder index so mailbox lists are a single index range scan.
+            try db.create(table: "conversationFolder") { t in
+                t.belongsTo("conversation", onDelete: .cascade).notNull()
+                t.belongsTo("folder", onDelete: .cascade).notNull()
+                t.column("accountId", .text).notNull()
+                t.column("role", .text)
+                t.column("lastMessageDate", .double).notNull()
+                t.primaryKey(["conversationId", "folderId"])
+            }
+            try db.create(index: "conversationFolder_on_folder_date", on: "conversationFolder", columns: ["folderId", "lastMessageDate"])
+            try db.create(index: "conversationFolder_on_role_date", on: "conversationFolder", columns: ["role", "lastMessageDate"])
+
+            try db.create(table: "attachment") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.belongsTo("message", onDelete: .cascade).notNull()
+                t.column("providerAttachmentId", .text).notNull()
+                t.column("filename", .text).notNull()
+                t.column("mimeType", .text).notNull()
+                t.column("sizeBytes", .integer).notNull().defaults(to: 0)
+                t.column("contentId", .text)
+                t.column("isInline", .boolean).notNull().defaults(to: false)
+                t.column("downloadState", .text).notNull().defaults(to: AttachmentDownloadState.notDownloaded.rawValue)
+                t.column("localPath", .text)
+                t.column("downloadedAt", .double)
+                t.column("lastError", .text)
+                t.uniqueKey(["messageId", "providerAttachmentId"])
+            }
+
+            try db.create(table: "draft") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.column("kind", .text).notNull()
+                t.column("conversationId", .integer).references("conversation", onDelete: .setNull)
+                t.column("replyToMessageId", .integer).references("message", onDelete: .setNull)
+                t.column("providerDraftId", .text)
+                t.column("clientSendId", .text).notNull().unique()
+                t.column("toRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("ccRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("bccRecipients", .jsonText).notNull().defaults(to: "[]")
+                t.column("subject", .text).notNull().defaults(to: "")
+                t.column("bodyText", .text).notNull().defaults(to: "")
+                t.column("bodyHTML", .text)
+                t.column("attachments", .jsonText).notNull().defaults(to: "[]")
+                t.column("sendState", .text).notNull()
+                t.column("lastError", .text)
+                t.column("createdAt", .double).notNull()
+                t.column("updatedAt", .double).notNull()
+            }
+
+            try db.create(table: "syncState") { t in
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.column("scope", .text).notNull().defaults(to: "")
+                t.column("kind", .text).notNull()
+                t.column("cursor", .text).notNull()
+                t.column("updatedAt", .double).notNull()
+                t.column("lastFullSyncAt", .double)
+                t.primaryKey(["accountId", "scope"])
+            }
+        }
+
+        migrator.registerMigration("v2_fullTextSearch") { db in
+            // Self-contained FTS5 table keyed by message.id (rowid). Rows are written
+            // explicitly by the store (`SearchIndex.reindex`) whenever a message or its
+            // attachments change; deletes are handled by trigger so cascades
+            // (conversation/account removal) never leave orphans.
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE message_fts USING fts5(
+                    subject, sender, toRecipients, ccRecipients, bccRecipients, body, attachmentNames,
+                    tokenize = 'unicode61 remove_diacritics 2',
+                    prefix = '2 3'
+                );
+                CREATE TRIGGER message_fts_after_delete AFTER DELETE ON message BEGIN
+                    DELETE FROM message_fts WHERE rowid = old.id;
+                END;
+                """)
+        }
+
+        migrator.registerMigration("v3_listIndexes") { db in
+            // Keyset pagination orders by (lastMessageDate DESC, conversationId DESC); the v1
+            // indexes lacked the tiebreaker, forcing a temp B-tree sort of every older row.
+            try db.execute(sql: """
+                DROP INDEX conversationFolder_on_folder_date;
+                DROP INDEX conversationFolder_on_role_date;
+                CREATE INDEX conversationFolder_on_folder_date ON conversationFolder(folderId, lastMessageDate, conversationId);
+                CREATE INDEX conversationFolder_on_role_date ON conversationFolder(role, lastMessageDate, conversationId);
+                CREATE INDEX conversationFolder_on_account_role_date ON conversationFolder(accountId, role, lastMessageDate, conversationId);
+                """)
+            // Denormalized unread flag so sidebar counts are a covering-index count.
+            try db.alter(table: "conversationFolder") { t in
+                t.add(column: "isUnread", .boolean).notNull().defaults(to: false)
+            }
+            try db.execute(sql: """
+                UPDATE conversationFolder SET isUnread =
+                    (SELECT c.unreadCount > 0 FROM conversation c WHERE c.id = conversationFolder.conversationId);
+                CREATE INDEX conversationFolder_on_unread ON conversationFolder(isUnread, accountId, folderId);
+                """)
+        }
+
+        return migrator
+    }
+}
