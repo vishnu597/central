@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -233,7 +234,7 @@ struct SearchCompiler {
     /// Matches folders by name (case-insensitive; Gmail-style `-` for spaces and `/` nesting) or provider id.
     func labelSQL(_ name: String) throws -> String {
         let v = name.lowercased()
-        let ids = try FolderID.fetchAll(db, sql: """
+        let ids = try FolderRowID.fetchAll(db, sql: """
             SELECT id FROM folder
             WHERE lower(name) = ?1 OR lower(replace(name, ' ', '-')) = ?1 OR lower(replace(name, '/', '-')) = ?1
                OR lower(providerId) = ?1

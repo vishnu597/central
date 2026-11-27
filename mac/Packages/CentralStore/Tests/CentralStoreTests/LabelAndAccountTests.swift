@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 import Testing
@@ -55,7 +56,7 @@ import Testing
     @Test func unifiedInboxAcrossAccounts() async throws {
         let f = try await Fixture.make()
         let work = try await f.store.addAccount(Account(provider: .outlook, emailAddress: "me@work.com"))
-        try await f.store.upsertFolders([NewFolder(providerId: "AAMk-inbox", name: "Inbox", kind: .folder, role: .inbox, isSystem: true)], accountID: work.id)
+        try await f.store.upsertFolders([RemoteFolder(providerId: "AAMk-inbox", name: "Inbox", kind: .folder, role: .inbox, isSystem: true)], accountID: work.id)
         try await f.store.upsertMessages([msg("g1", from: alex, subject: "Gmail", body: "x", date: daysAgo(2))], accountID: f.me.id)
         try await f.store.upsertMessages([msg("o1", from: sam, to: [EmailAddress(address: "me@work.com")], subject: "Outlook", body: "y", date: daysAgo(1), labels: ["AAMk-inbox"])], accountID: work.id)
         #expect(try await f.store.conversations(in: .role(.inbox, account: nil)).map(\.subject) == ["Outlook", "Gmail"])
@@ -93,11 +94,11 @@ import Testing
     @Test func removeAccountDeletesAllLocalDataAndFiles() async throws {
         let f = try await Fixture.make()
         let other = try await f.store.addAccount(Account(provider: .outlook, emailAddress: "other@work.com"))
-        try await f.store.upsertFolders([NewFolder(providerId: "inbox", name: "Inbox", kind: .folder, role: .inbox)], accountID: other.id)
+        try await f.store.upsertFolders([RemoteFolder(providerId: "inbox", name: "Inbox", kind: .folder, role: .inbox)], accountID: other.id)
 
         let mine = try await f.store.upsertMessages([
             msg("m1", from: alex, subject: "Secret budget", body: "confidential numbers", date: daysAgo(1),
-                attachments: [NewAttachment(providerAttachmentId: "a", filename: "numbers.xlsx")]),
+                attachments: [RemoteAttachment(providerAttachmentId: "a", filename: "numbers.xlsx")]),
         ], accountID: f.me.id)
         try await f.store.upsertMessages([msg("o1", from: sam, subject: "Other budget", body: "public numbers", date: daysAgo(1), labels: ["inbox"])], accountID: other.id)
         let att = try #require(try await f.store.attachments(messageID: mine[0]).first)

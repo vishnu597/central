@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 public struct KeyModifiers: OptionSet, Hashable, Codable, Sendable {

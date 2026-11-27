@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -130,7 +131,7 @@ extension CentralStore {
 extension CentralStore {
     /// Inserts or updates folders by provider id. Returns stored folders in input order.
     @discardableResult
-    public func upsertFolders(_ folders: [NewFolder], accountID: AccountID) async throws -> [Folder] {
+    public func upsertFolders(_ folders: [RemoteFolder], accountID: AccountID) async throws -> [Folder] {
         try await dbPool.write { db in
             guard try Account.exists(db, key: accountID) else { throw CentralStoreError.accountNotFound(accountID) }
             var result: [Folder] = []
@@ -146,8 +147,8 @@ extension CentralStore {
             }
             // Resolve parents after all folders exist.
             for (index, input) in folders.enumerated() {
-                let parentId: FolderID? = try input.parentProviderId.flatMap { pid in
-                    try FolderID.fetchOne(db, sql: "SELECT id FROM folder WHERE accountId = ? AND providerId = ?", arguments: [accountID, pid])
+                let parentId: FolderRowID? = try input.parentProviderId.flatMap { pid in
+                    try FolderRowID.fetchOne(db, sql: "SELECT id FROM folder WHERE accountId = ? AND providerId = ?", arguments: [accountID, pid])
                 }
                 if result[index].parentId != parentId {
                     result[index].parentId = parentId
@@ -166,7 +167,7 @@ extension CentralStore {
         }
     }
 
-    public func folder(id: FolderID) async throws -> Folder? {
+    public func folder(id: FolderRowID) async throws -> Folder? {
         try await dbPool.read { db in try Folder.fetchOne(db, key: id) }
     }
 
@@ -177,20 +178,20 @@ extension CentralStore {
     }
 
     /// Deletes a folder/label and its memberships; conversations are re-derived.
-    public func deleteFolder(id: FolderID) async throws {
+    public func deleteFolder(id: FolderRowID) async throws {
         try await dbPool.write { db in
-            let conversations = try ConversationID.fetchAll(db, sql: "SELECT conversationId FROM conversationFolder WHERE folderId = ?", arguments: [id])
+            let conversations = try ConversationRowID.fetchAll(db, sql: "SELECT conversationId FROM conversationFolder WHERE folderId = ?", arguments: [id])
             _ = try Folder.deleteOne(db, key: id)
             try MailWriter.refreshConversations(db, ids: Set(conversations))
         }
     }
 
     /// Number of unread conversations per folder (for the sidebar).
-    public func unreadConversationCounts(accountID: AccountID? = nil) async throws -> [FolderID: Int] {
+    public func unreadConversationCounts(accountID: AccountID? = nil) async throws -> [FolderRowID: Int] {
         try await dbPool.read { db in try MailReader.unreadCounts(db, accountID: accountID) }
     }
 
-    public func observeUnreadConversationCounts(accountID: AccountID? = nil) -> AsyncThrowingStream<[FolderID: Int], any Error> {
+    public func observeUnreadConversationCounts(accountID: AccountID? = nil) -> AsyncThrowingStream<[FolderRowID: Int], any Error> {
         observe { db in try MailReader.unreadCounts(db, accountID: accountID) }
     }
 }
@@ -202,12 +203,12 @@ extension CentralStore {
     /// conversations, replaces label membership, upserts attachment metadata (keeping
     /// download state), updates the FTS index and re-derives conversation aggregates.
     @discardableResult
-    public func upsertMessages(_ messages: [NewMessage], accountID: AccountID) async throws -> [MessageID] {
+    public func upsertMessages(_ messages: [RemoteMessage], accountID: AccountID) async throws -> [MessageRowID] {
         let root = rootURL
         return try await dbPool.write { db in try MailWriter.upsert(db, messages: messages, accountID: accountID, root: root) }
     }
 
-    public func deleteMessages(ids: [MessageID]) async throws {
+    public func deleteMessages(ids: [MessageRowID]) async throws {
         let root = rootURL
         try await dbPool.write { db in try MailWriter.delete(db, messageIDs: ids, root: root) }
     }
@@ -221,23 +222,23 @@ extension CentralStore {
     }
 
     /// Maps provider message ids to local ids (missing ids are omitted).
-    public func messageIDs(providerIDs: [String], accountID: AccountID) async throws -> [String: MessageID] {
+    public func messageIDs(providerIDs: [String], accountID: AccountID) async throws -> [String: MessageRowID] {
         try await dbPool.read { db in try MailReader.messageIDs(db, providerIDs: providerIDs, accountID: accountID) }
     }
 
-    public func message(id: MessageID) async throws -> Message? {
+    public func message(id: MessageRowID) async throws -> Message? {
         try await dbPool.read { db in try Message.fetchOne(db, key: id) }
     }
 
-    public func messages(conversationID: ConversationID) async throws -> [Message] {
+    public func messages(conversationID: ConversationRowID) async throws -> [Message] {
         try await dbPool.read { db in try MailReader.messages(db, conversationID: conversationID) }
     }
 
-    public func observeMessages(conversationID: ConversationID) -> AsyncThrowingStream<[Message], any Error> {
+    public func observeMessages(conversationID: ConversationRowID) -> AsyncThrowingStream<[Message], any Error> {
         observe { db in try MailReader.messages(db, conversationID: conversationID) }
     }
 
-    public func folders(messageID: MessageID) async throws -> [Folder] {
+    public func folders(messageID: MessageRowID) async throws -> [Folder] {
         try await dbPool.read { db in
             try Folder.fetchAll(db, sql: """
                 SELECT folder.* FROM folder JOIN messageFolder mf ON mf.folderId = folder.id
@@ -246,12 +247,12 @@ extension CentralStore {
         }
     }
 
-    public func updateFlags(messageIDs: [MessageID], _ change: FlagChange) async throws {
+    public func updateFlags(messageIDs: [MessageRowID], _ change: FlagChange) async throws {
         try await dbPool.write { db in try MailWriter.updateFlags(db, messageIDs: messageIDs, change: change) }
     }
 
     /// Applies a flag change to every message of the given conversations.
-    public func updateFlags(conversationIDs: [ConversationID], _ change: FlagChange) async throws {
+    public func updateFlags(conversationIDs: [ConversationRowID], _ change: FlagChange) async throws {
         try await dbPool.write { db in
             let ids = try MailReader.messageIDs(db, conversationIDs: conversationIDs)
             try MailWriter.updateFlags(db, messageIDs: ids, change: change)
@@ -259,17 +260,17 @@ extension CentralStore {
     }
 
     /// Adds labels/folders to messages (Gmail "apply label").
-    public func addFolders(_ folderIDs: [FolderID], toMessages messageIDs: [MessageID]) async throws {
+    public func addFolders(_ folderIDs: [FolderRowID], toMessages messageIDs: [MessageRowID]) async throws {
         try await dbPool.write { db in try MailWriter.changeFolders(db, messageIDs: messageIDs, add: folderIDs, remove: []) }
     }
 
     /// Removes labels/folders from messages (Gmail "archive" = remove INBOX).
-    public func removeFolders(_ folderIDs: [FolderID], fromMessages messageIDs: [MessageID]) async throws {
+    public func removeFolders(_ folderIDs: [FolderRowID], fromMessages messageIDs: [MessageRowID]) async throws {
         try await dbPool.write { db in try MailWriter.changeFolders(db, messageIDs: messageIDs, add: [], remove: folderIDs) }
     }
 
     /// Replaces all membership of the messages with `folderIDs` (Outlook "move").
-    public func setFolders(_ folderIDs: [FolderID], forMessages messageIDs: [MessageID]) async throws {
+    public func setFolders(_ folderIDs: [FolderRowID], forMessages messageIDs: [MessageRowID]) async throws {
         try await dbPool.write { db in try MailWriter.setFolders(db, messageIDs: messageIDs, folderIDs: folderIDs) }
     }
 
@@ -288,7 +289,7 @@ extension CentralStore {
     // MARK: Bodies
 
     /// Writes already-sanitized HTML for a message to the body cache and records its path.
-    public func storeSanitizedHTML(_ html: String, messageID: MessageID) async throws {
+    public func storeSanitizedHTML(_ html: String, messageID: MessageRowID) async throws {
         let root = rootURL
         try await dbPool.write { db in
             guard var message = try Message.fetchOne(db, key: messageID) else { throw CentralStoreError.messageNotFound(messageID) }
@@ -301,7 +302,7 @@ extension CentralStore {
         }
     }
 
-    public func sanitizedHTML(messageID: MessageID) async throws -> String? {
+    public func sanitizedHTML(messageID: MessageRowID) async throws -> String? {
         let root = rootURL
         return try await dbPool.read { db -> String? in
             guard let path = try String.fetchOne(db, sql: "SELECT sanitizedHTMLPath FROM message WHERE id = ?", arguments: [messageID]) else { return nil }
@@ -322,7 +323,7 @@ extension CentralStore {
         observe { db in try MailReader.conversations(db, scope: scope, limit: limit, after: nil) }
     }
 
-    public func conversation(id: ConversationID) async throws -> Conversation? {
+    public func conversation(id: ConversationRowID) async throws -> Conversation? {
         try await dbPool.read { db in try Conversation.fetchOne(db, key: id) }
     }
 

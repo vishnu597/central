@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// Central's built-in command catalogue: stable IDs, titles and default shortcuts.

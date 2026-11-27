@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -15,25 +16,25 @@ enum MailWriter {
 
     // MARK: Upsert
 
-    static func upsert(_ db: Database, messages inputs: [NewMessage], accountID: AccountID, root: URL) throws -> [MessageID] {
+    static func upsert(_ db: Database, messages inputs: [RemoteMessage], accountID: AccountID, root: URL) throws -> [MessageRowID] {
         guard let account = try Account.fetchOne(db, key: accountID) else { throw CentralStoreError.accountNotFound(accountID) }
         let own = account.ownAddresses
         let defaultKind: FolderKind = account.provider == .gmail ? .label : .folder
         var folderCache = try Dictionary(
             Row.fetchAll(db, sql: "SELECT providerId, id FROM folder WHERE accountId = ?", arguments: [accountID])
-                .map { ($0["providerId"] as String, $0["id"] as FolderID) },
+                .map { ($0["providerId"] as String, $0["id"] as FolderRowID) },
             uniquingKeysWith: { a, _ in a })
-        var conversationCache: [String: ConversationID] = [:]
-        var touchedConversations = Set<ConversationID>()
-        var ids: [MessageID] = []
+        var conversationCache: [String: ConversationRowID] = [:]
+        var touchedConversations = Set<ConversationRowID>()
+        var ids: [MessageRowID] = []
         ids.reserveCapacity(inputs.count)
 
         for input in inputs {
             // Conversation
-            let conversationID: ConversationID
+            let conversationID: ConversationRowID
             if let cached = conversationCache[input.providerThreadId] {
                 conversationID = cached
-            } else if let existing = try ConversationID.fetchOne(
+            } else if let existing = try ConversationRowID.fetchOne(
                 db.cachedStatement(sql: "SELECT id FROM conversation WHERE accountId = ? AND providerThreadId = ?"),
                 arguments: [accountID, input.providerThreadId]) {
                 conversationID = existing
@@ -74,7 +75,7 @@ enum MailWriter {
             ids.append(messageID)
 
             // Membership
-            var folderIDs: [FolderID] = []
+            var folderIDs: [FolderRowID] = []
             for providerID in input.folderProviderIds {
                 if let id = folderCache[providerID] {
                     folderIDs.append(id)
@@ -102,7 +103,7 @@ enum MailWriter {
         return ids
     }
 
-    static func upsertAttachments(_ db: Database, _ inputs: [NewAttachment], messageID: MessageID, accountID: AccountID, isNew: Bool, root: URL) throws {
+    static func upsertAttachments(_ db: Database, _ inputs: [RemoteAttachment], messageID: MessageRowID, accountID: AccountID, isNew: Bool, root: URL) throws {
         var keep = Set<String>()
         for input in inputs {
             keep.insert(input.providerAttachmentId)
@@ -126,9 +127,9 @@ enum MailWriter {
 
     // MARK: Delete
 
-    static func delete(_ db: Database, messageIDs: [MessageID], root: URL) throws {
+    static func delete(_ db: Database, messageIDs: [MessageRowID], root: URL) throws {
         guard !messageIDs.isEmpty else { return }
-        var conversations = Set<ConversationID>()
+        var conversations = Set<ConversationRowID>()
         for id in messageIDs {
             guard let message = try Message.fetchOne(db, key: id) else { continue }
             conversations.insert(message.conversationId)
@@ -145,7 +146,7 @@ enum MailWriter {
 
     // MARK: Flags & membership
 
-    static func updateFlags(_ db: Database, messageIDs: [MessageID], change: FlagChange) throws {
+    static func updateFlags(_ db: Database, messageIDs: [MessageRowID], change: FlagChange) throws {
         guard !messageIDs.isEmpty else { return }
         var sets: [String] = []
         var args: [any DatabaseValueConvertible] = []
@@ -161,7 +162,7 @@ enum MailWriter {
         try refreshConversations(db, ids: conversationIDs(db, messageIDs: messageIDs))
     }
 
-    static func changeFolders(_ db: Database, messageIDs: [MessageID], add: [FolderID], remove: [FolderID]) throws {
+    static func changeFolders(_ db: Database, messageIDs: [MessageRowID], add: [FolderRowID], remove: [FolderRowID]) throws {
         for messageID in messageIDs {
             for folderID in add {
                 try db.cachedStatement(sql: "INSERT OR IGNORE INTO messageFolder (messageId, folderId) VALUES (?, ?)")
@@ -175,18 +176,18 @@ enum MailWriter {
         try refreshConversations(db, ids: conversationIDs(db, messageIDs: messageIDs))
     }
 
-    static func setFolders(_ db: Database, messageIDs: [MessageID], folderIDs: [FolderID]) throws {
+    static func setFolders(_ db: Database, messageIDs: [MessageRowID], folderIDs: [FolderRowID]) throws {
         for messageID in messageIDs {
             try db.cachedStatement(sql: "DELETE FROM messageFolder WHERE messageId = ?").execute(arguments: [messageID])
         }
         try changeFolders(db, messageIDs: messageIDs, add: folderIDs, remove: [])
     }
 
-    static func resolveFolders(_ db: Database, providerIDs: [String], accountID: AccountID, createMissing: Bool = true) throws -> [FolderID] {
+    static func resolveFolders(_ db: Database, providerIDs: [String], accountID: AccountID, createMissing: Bool = true) throws -> [FolderRowID] {
         guard let account = try Account.fetchOne(db, key: accountID) else { throw CentralStoreError.accountNotFound(accountID) }
-        var result: [FolderID] = []
+        var result: [FolderRowID] = []
         for providerID in providerIDs {
-            if let id = try FolderID.fetchOne(db, sql: "SELECT id FROM folder WHERE accountId = ? AND providerId = ?", arguments: [accountID, providerID]) {
+            if let id = try FolderRowID.fetchOne(db, sql: "SELECT id FROM folder WHERE accountId = ? AND providerId = ?", arguments: [accountID, providerID]) {
                 result.append(id)
             } else if createMissing {
                 var folder = Folder(accountId: accountID, providerId: providerID, name: providerID,
@@ -204,14 +205,14 @@ enum MailWriter {
             UPDATE message SET isFromMe = (lower(fromAddress) IN (\(databaseQuestionMarks(count: own.count))))
             WHERE accountId = ?
             """, arguments: StatementArguments(own + [account.id]))
-        let ids = try ConversationID.fetchAll(db, sql: "SELECT id FROM conversation WHERE accountId = ?", arguments: [account.id])
+        let ids = try ConversationRowID.fetchAll(db, sql: "SELECT id FROM conversation WHERE accountId = ?", arguments: [account.id])
         try refreshConversations(db, ids: Set(ids))
     }
 
-    static func conversationIDs(_ db: Database, messageIDs: [MessageID]) throws -> Set<ConversationID> {
-        var result = Set<ConversationID>()
+    static func conversationIDs(_ db: Database, messageIDs: [MessageRowID]) throws -> Set<ConversationRowID> {
+        var result = Set<ConversationRowID>()
         for chunk in messageIDs.chunked(500) {
-            let ids = try ConversationID.fetchAll(db, sql: "SELECT DISTINCT conversationId FROM message WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))",
+            let ids = try ConversationRowID.fetchAll(db, sql: "SELECT DISTINCT conversationId FROM message WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))",
                                                   arguments: StatementArguments(chunk))
             result.formUnion(ids)
         }
@@ -222,7 +223,7 @@ enum MailWriter {
 
     /// Re-derives conversation aggregates and folder index rows from member messages.
     /// Conversations left without messages are deleted.
-    static func refreshConversations(_ db: Database, ids: Set<ConversationID>) throws {
+    static func refreshConversations(_ db: Database, ids: Set<ConversationRowID>) throws {
         for id in ids {
             guard let agg = try Row.fetchOne(db.cachedStatement(sql: """
                 SELECT COUNT(*) AS n,

@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -12,100 +13,39 @@ extension CentralRecord {
     public static func databaseDateDecodingStrategy(for column: String) -> DatabaseDateDecodingStrategy { .timeIntervalSince1970 }
 }
 
-public typealias AccountID = String
-public typealias FolderID = Int64
-public typealias ConversationID = Int64
-public typealias MessageID = Int64
-public typealias AttachmentID = Int64
-public typealias DraftID = Int64
+public typealias FolderRowID = Int64
+public typealias ConversationRowID = Int64
+public typealias MessageRowID = Int64
+public typealias AttachmentRowID = Int64
+public typealias DraftRowID = Int64
 
-// MARK: - Value types
+// MARK: - Shared types (CentralCore) as database values
 
-public enum MailProvider: String, Codable, Sendable, CaseIterable, DatabaseValueConvertible {
-    case gmail
-    case outlook
-}
+extension AccountID: @retroactive DatabaseValueConvertible {}
+extension ProviderKind: @retroactive DatabaseValueConvertible {}
+extension FolderKind: @retroactive DatabaseValueConvertible {}
+extension FolderRole: @retroactive DatabaseValueConvertible {}
+extension SyncCursorKind: @retroactive DatabaseValueConvertible {}
 
-public struct EmailAddress: Codable, Sendable, Hashable {
-    public var name: String?
-    public var address: String
-
-    public init(name: String? = nil, address: String) {
-        self.name = name
-        self.address = address
-    }
-
+extension EmailAddress {
     /// Text that goes into the full-text index: display name and address.
     var searchText: String {
         [name, address].compactMap { $0 }.joined(separator: " ")
     }
 }
 
-public struct MessageHeader: Codable, Sendable, Hashable {
-    public var name: String
-    public var value: String
-    public init(name: String, value: String) {
-        self.name = name
-        self.value = value
-    }
-}
-
 // MARK: - Account
 
-public struct Account: CentralRecord, Hashable, Identifiable {
-    public static let databaseTableName = "account"
-
-    public var id: AccountID
-    public var provider: MailProvider
-    public var emailAddress: String
-    public var displayName: String
-    /// Additional addresses that count as "me" (send-as aliases). Used for reply status.
-    public var aliases: [String]
-    public var createdAt: Date
-    public var sortOrder: Int
-
-    public init(
-        id: AccountID = UUID().uuidString,
-        provider: MailProvider,
-        emailAddress: String,
-        displayName: String = "",
-        aliases: [String] = [],
-        createdAt: Date = Date(),
-        sortOrder: Int = 0
-    ) {
-        self.id = id
-        self.provider = provider
-        self.emailAddress = emailAddress
-        self.displayName = displayName
-        self.aliases = aliases
-        self.createdAt = createdAt
-        self.sortOrder = sortOrder
-    }
-
-    /// Lower-cased set of addresses that identify the account owner.
-    public var ownAddresses: Set<String> {
-        Set(([emailAddress] + aliases).map { $0.lowercased() })
-    }
+extension Account: CentralRecord {
+    public static var databaseTableName: String { "account" }
 }
 
 // MARK: - Folder / Label
 
-public enum FolderKind: String, Codable, Sendable, DatabaseValueConvertible {
-    /// Gmail label: a message can carry many.
-    case label
-    /// Outlook mail folder: a message lives in exactly one.
-    case folder
-}
-
-/// Well-known mailbox roles shared by Gmail system labels and Outlook well-known folders.
-public enum FolderRole: String, Codable, Sendable, CaseIterable, DatabaseValueConvertible {
-    case inbox, sent, drafts, trash, spam, archive, starred, important, allMail
-}
-
 public struct Folder: CentralRecord, Hashable, Identifiable {
     public static let databaseTableName = "folder"
 
-    public var id: FolderID?
+    public var id: FolderRowID?
     public var accountId: AccountID
     /// Gmail label id (e.g. `INBOX`, `Label_12`) or Graph folder id.
     public var providerId: String
@@ -114,11 +54,11 @@ public struct Folder: CentralRecord, Hashable, Identifiable {
     public var role: FolderRole?
     /// System labels/well-known folders vs. user-created ones.
     public var isSystem: Bool
-    public var parentId: FolderID?
+    public var parentId: FolderRowID?
 
     public init(
-        id: FolderID? = nil, accountId: AccountID, providerId: String, name: String,
-        kind: FolderKind, role: FolderRole? = nil, isSystem: Bool = false, parentId: FolderID? = nil
+        id: FolderRowID? = nil, accountId: AccountID, providerId: String, name: String,
+        kind: FolderKind, role: FolderRole? = nil, isSystem: Bool = false, parentId: FolderRowID? = nil
     ) {
         self.id = id
         self.accountId = accountId
@@ -140,7 +80,7 @@ public struct Folder: CentralRecord, Hashable, Identifiable {
 public struct Conversation: CentralRecord, Hashable, Identifiable {
     public static let databaseTableName = "conversation"
 
-    public var id: ConversationID?
+    public var id: ConversationRowID?
     public var accountId: AccountID
     public var providerThreadId: String
     public var subject: String
@@ -170,9 +110,9 @@ public struct Conversation: CentralRecord, Hashable, Identifiable {
 public struct Message: CentralRecord, Hashable, Identifiable {
     public static let databaseTableName = "message"
 
-    public var id: MessageID?
+    public var id: MessageRowID?
     public var accountId: AccountID
-    public var conversationId: ConversationID
+    public var conversationId: ConversationRowID
     public var providerMessageId: String
     public var providerThreadId: String
     /// RFC 822 `Message-ID` header.
@@ -219,9 +159,9 @@ public enum AttachmentDownloadState: String, Codable, Sendable, DatabaseValueCon
 public struct Attachment: CentralRecord, Hashable, Identifiable {
     public static let databaseTableName = "attachment"
 
-    public var id: AttachmentID?
+    public var id: AttachmentRowID?
     public var accountId: AccountID
-    public var messageId: MessageID
+    public var messageId: MessageRowID
     public var providerAttachmentId: String
     public var filename: String
     public var mimeType: String
@@ -268,11 +208,11 @@ public struct DraftAttachment: Codable, Sendable, Hashable {
 public struct Draft: CentralRecord, Hashable, Identifiable {
     public static let databaseTableName = "draft"
 
-    public var id: DraftID?
+    public var id: DraftRowID?
     public var accountId: AccountID
     public var kind: DraftKind
-    public var conversationId: ConversationID?
-    public var replyToMessageId: MessageID?
+    public var conversationId: ConversationRowID?
+    public var replyToMessageId: MessageRowID?
     public var providerDraftId: String?
     /// Stable idempotency key for the send; reuse it on retries so a send is never duplicated.
     public var clientSendId: String
@@ -289,8 +229,8 @@ public struct Draft: CentralRecord, Hashable, Identifiable {
     public var updatedAt: Date
 
     public init(
-        id: DraftID? = nil, accountId: AccountID, kind: DraftKind = .new,
-        conversationId: ConversationID? = nil, replyToMessageId: MessageID? = nil,
+        id: DraftRowID? = nil, accountId: AccountID, kind: DraftKind = .new,
+        conversationId: ConversationRowID? = nil, replyToMessageId: MessageRowID? = nil,
         providerDraftId: String? = nil, clientSendId: String = UUID().uuidString,
         toRecipients: [EmailAddress] = [], ccRecipients: [EmailAddress] = [],
         bccRecipients: [EmailAddress] = [], subject: String = "", bodyText: String = "",
@@ -322,13 +262,6 @@ public struct Draft: CentralRecord, Hashable, Identifiable {
 }
 
 // MARK: - Sync state
-
-public enum SyncCursorKind: String, Codable, Sendable, DatabaseValueConvertible {
-    /// Gmail `historyId` (account-wide).
-    case gmailHistoryId
-    /// Microsoft Graph `@odata.deltaLink` (per folder).
-    case graphDeltaLink
-}
 
 public struct SyncState: CentralRecord, Hashable {
     public static let databaseTableName = "syncState"

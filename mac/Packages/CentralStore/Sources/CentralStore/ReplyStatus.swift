@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -83,7 +84,7 @@ extension CentralStore {
         }
     }
 
-    public func replyStatus(conversationID: ConversationID) async throws -> ReplyStatus? {
+    public func replyStatus(conversationID: ConversationRowID) async throws -> ReplyStatus? {
         try await conversation(id: conversationID)?.replyStatus
     }
 }

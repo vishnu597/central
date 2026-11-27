@@ -1,3 +1,4 @@
+import CentralCore
 // Seeds a store with synthetic mail and measures search / conversation-fetch latency.
 //
 //   swift run -c release CentralStoreBenchmark [messageCount] [iterations]
@@ -145,16 +146,16 @@ var rng = SplitMix64(state: 42)
 let gmail = try await store.addAccount(Account(provider: .gmail, emailAddress: "me@gmail.com", displayName: "Me"))
 let outlook = try await store.addAccount(Account(provider: .outlook, emailAddress: "me@work.com", displayName: "Me (Work)", sortOrder: 1))
 try await store.upsertFolders([
-    NewFolder(providerId: "INBOX", name: "Inbox", kind: .label, role: .inbox, isSystem: true),
-    NewFolder(providerId: "SENT", name: "Sent", kind: .label, role: .sent, isSystem: true),
-    NewFolder(providerId: "TRASH", name: "Trash", kind: .label, role: .trash, isSystem: true),
-    NewFolder(providerId: "Label_1", name: "Projects", kind: .label),
-    NewFolder(providerId: "Label_2", name: "Receipts", kind: .label),
+    RemoteFolder(providerId: "INBOX", name: "Inbox", kind: .label, role: .inbox, isSystem: true),
+    RemoteFolder(providerId: "SENT", name: "Sent", kind: .label, role: .sent, isSystem: true),
+    RemoteFolder(providerId: "TRASH", name: "Trash", kind: .label, role: .trash, isSystem: true),
+    RemoteFolder(providerId: "Label_1", name: "Projects", kind: .label),
+    RemoteFolder(providerId: "Label_2", name: "Receipts", kind: .label),
 ], accountID: gmail.id)
 try await store.upsertFolders([
-    NewFolder(providerId: "inbox", name: "Inbox", kind: .folder, role: .inbox, isSystem: true),
-    NewFolder(providerId: "sentitems", name: "Sent Items", kind: .folder, role: .sent, isSystem: true),
-    NewFolder(providerId: "archive", name: "Archive", kind: .folder, role: .archive, isSystem: true),
+    RemoteFolder(providerId: "inbox", name: "Inbox", kind: .folder, role: .inbox, isSystem: true),
+    RemoteFolder(providerId: "sentitems", name: "Sent Items", kind: .folder, role: .sent, isSystem: true),
+    RemoteFolder(providerId: "archive", name: "Archive", kind: .folder, role: .archive, isSystem: true),
 ], accountID: outlook.id)
 
 let people = makePeople(&rng, count: 2_000)
@@ -167,7 +168,7 @@ let seedStart = now()
 var seeded = 0
 var threadCounter = 0
 while seeded < messageCount {
-    var batches: [AccountID: [NewMessage]] = [:]
+    var batches: [AccountID: [RemoteMessage]] = [:]
     var inBatch = 0
     while inBatch < batchSize, seeded + inBatch < messageCount {
         let isGmail = Bool.random(using: &rng) || Bool.random(using: &rng) // ~75% Gmail
@@ -183,8 +184,8 @@ while seeded < messageCount {
             let to = fromMe ? [EmailAddress(name: sender.name, address: sender.address)] : [EmailAddress(name: "Me", address: account.emailAddress)]
             var body = words(&rng, Int.random(in: 40 ... 200, using: &rng))
             if Int.random(in: 0 ..< 5, using: &rng) == 0 { body += " " + phrases.randomElement(using: &rng)! }
-            let attachments: [NewAttachment] = Int.random(in: 0 ..< 6, using: &rng) == 0
-                ? [NewAttachment(providerAttachmentId: "a\(threadCounter)-\(j)", filename: attachmentNames.randomElement(using: &rng)!, sizeBytes: 50_000)]
+            let attachments: [RemoteAttachment] = Int.random(in: 0 ..< 6, using: &rng) == 0
+                ? [RemoteAttachment(providerAttachmentId: "a\(threadCounter)-\(j)", filename: attachmentNames.randomElement(using: &rng)!, sizeBytes: 50_000)]
                 : []
             let labels: [String]
             if isGmail {
@@ -196,7 +197,7 @@ while seeded < messageCount {
             } else {
                 labels = [fromMe ? "sentitems" : (Bool.random(using: &rng) ? "inbox" : "archive")]
             }
-            batches[account.id, default: []].append(NewMessage(
+            batches[account.id, default: []].append(RemoteMessage(
                 providerMessageId: "m\(threadCounter)-\(j)", providerThreadId: "t\(threadCounter)",
                 from: from, to: to, subject: j == 0 ? subject : "Re: \(subject)",
                 snippet: String(body.prefix(120)), bodyText: body,

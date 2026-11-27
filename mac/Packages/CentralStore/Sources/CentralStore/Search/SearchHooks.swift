@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// Seam for local semantic retrieval (section 5 of the brief): an embedding index that
@@ -13,10 +14,10 @@ public protocol SemanticCandidateProvider: Sendable {
 }
 
 public struct SemanticCandidate: Sendable, Hashable {
-    public var messageID: MessageID
+    public var messageID: MessageRowID
     /// Provider-defined similarity; higher is better.
     public var similarity: Double
-    public init(messageID: MessageID, similarity: Double) {
+    public init(messageID: MessageRowID, similarity: Double) {
         self.messageID = messageID
         self.similarity = similarity
     }
@@ -27,7 +28,7 @@ public struct SemanticCandidate: Sendable, Hashable {
 public protocol SearchReranker: Sendable {
     /// Returns candidate message ids in the preferred order. Ids omitted keep their
     /// relative order after the returned ones; unknown ids are ignored.
-    func rerank(query: SearchQuery, candidates: [RerankCandidate]) async throws -> [MessageID]
+    func rerank(query: SearchQuery, candidates: [RerankCandidate]) async throws -> [MessageRowID]
 }
 
 /// Lightweight message view handed to a reranker.
