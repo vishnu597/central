@@ -4,7 +4,9 @@ import Testing
 
 @Test func identifiersEncodeAsBareStrings() throws {
     let key = ConversationKey(account: "acc", conversation: "t1")
-    let data = try JSONEncoder().encode(key)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let data = try encoder.encode(key)
     #expect(String(decoding: data, as: UTF8.self) == #"{"account":"acc","conversation":"t1"}"#)
     #expect(try JSONDecoder().decode(ConversationKey.self, from: data) == key)
 }

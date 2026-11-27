@@ -1,3 +1,4 @@
+@_exported import CentralCore
 import Foundation
 import CryptoKit
 import Security
@@ -22,6 +23,30 @@ public struct OAuthConfiguration: Sendable {
         self.scopes = scopes
         self.additionalAuthorizationParameters = additionalAuthorizationParameters
     }
+
+    /// Microsoft identity platform (Entra ID) v2.0 endpoints for a public native client.
+    /// `tenant` is `common`, `organizations`, `consumers` or a tenant ID. Include
+    /// `offline_access` in `scopes` to receive a refresh token. Microsoft has no RFC 7009
+    /// revocation endpoint for public clients, so disconnect only removes local credentials.
+    public static func microsoft(clientID: String, redirectURI: URL, tenant: String = "common",
+                                 scopes: [String] = Self.defaultMicrosoftScopes) -> Self {
+        let base = "https://login.microsoftonline.com/\(tenant)/oauth2/v2.0"
+        return .init(clientID: clientID,
+                     authorizationEndpoint: URL(string: base + "/authorize")!,
+                     tokenEndpoint: URL(string: base + "/token")!,
+                     revocationEndpoint: nil,
+                     redirectURI: redirectURI, scopes: scopes,
+                     additionalAuthorizationParameters: ["prompt": "select_account"])
+    }
+
+    /// Delegated Graph scopes CentralOutlook needs, plus `offline_access` for refresh tokens.
+    public static let defaultMicrosoftScopes = [
+        "offline_access", "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/Mail.ReadWrite", "https://graph.microsoft.com/Mail.Send",
+    ]
+
+    /// The Gmail scope CentralGmail needs for sync, mutations and send.
+    public static let defaultGoogleScopes = ["https://www.googleapis.com/auth/gmail.modify"]
 
     public static func google(clientID: String, redirectURI: URL, scopes: [String]) -> Self {
         .init(clientID: clientID,
@@ -48,7 +73,7 @@ public enum OAuthError: Error, Sendable, Equatable {
     case randomGeneration(OSStatus)
     case tokenEndpoint(status: Int, code: String?)
     case invalidTokenResponse
-    case reauthenticationRequired(accountID: String, reason: ReauthenticationReason)
+    case reauthenticationRequired(accountID: AccountID, reason: ReauthenticationReason)
 }
 
 public struct OAuthCredential: Codable, Equatable, Sendable {
@@ -69,12 +94,6 @@ public protocol CredentialStore: Sendable {
     func load(accountID: String) async throws -> OAuthCredential?
     func save(_ credential: OAuthCredential, accountID: String) async throws
     func delete(accountID: String) async throws
-}
-
-/// A rejected token is supplied so concurrent HTTP 401s share a single refresh.
-public protocol AccessTokenProvider: Sendable {
-    func accessToken(for accountID: String) async throws -> String
-    func refreshAccessToken(for accountID: String, rejectedToken: String) async throws -> String
 }
 
 @MainActor
