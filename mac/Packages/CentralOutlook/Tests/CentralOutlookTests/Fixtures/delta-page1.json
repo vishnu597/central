@@ -1,0 +1,1 @@
+{"@odata.nextLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$skiptoken=page2","value":[{"id":"new","subject":"Newest","isRead":false,"receivedDateTime":"2026-11-26T17:00:00Z"}]}
