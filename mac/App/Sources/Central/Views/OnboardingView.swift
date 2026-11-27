@@ -6,8 +6,8 @@ import SwiftUI
 /// syncing afterwards and never holds the window hostage.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
-    @State private var connecting: Provider?
-    @State private var connected: [Provider] = []
+    @State private var connecting: ProviderKind?
+    @State private var connected: [ProviderKind] = []
 
     var body: some View {
         ZStack {
@@ -56,7 +56,7 @@ struct OnboardingView: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    private func connectRow(_ provider: Provider) -> some View {
+    private func connectRow(_ provider: ProviderKind) -> some View {
         let accounts = model.accounts.filter { $0.provider == provider }
         let isConnected = connected.contains(provider)
         return HStack(spacing: Space.m) {
@@ -69,7 +69,7 @@ struct OnboardingView: View {
                 Text(provider == .gmail ? "Google account" : "Microsoft account")
                     .font(TypeScale.bodyStrong)
                     .foregroundStyle(Palette.ink)
-                Text(isConnected ? accounts.map(\.email).joined(separator: ", ")
+                Text(isConnected ? accounts.map(\.emailAddress).joined(separator: ", ")
                      : provider == .gmail ? "Gmail and Google Workspace" : "Outlook.com and Microsoft 365")
                     .font(TypeScale.caption)
                     .foregroundStyle(Palette.inkTertiary)
@@ -97,7 +97,7 @@ struct OnboardingView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func connect(_ provider: Provider) {
+    private func connect(_ provider: ProviderKind) {
         connecting = provider
         Task {
             // Mock sign-in; the real flow is OAuth with PKCE in the system browser.

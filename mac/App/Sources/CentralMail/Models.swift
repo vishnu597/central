@@ -1,40 +1,14 @@
+@_exported import CentralCore
 import Foundation
 
 // MARK: - Accounts & mailboxes
 
-public enum Provider: String, Sendable, Codable, Hashable, CaseIterable {
-    case gmail
-    case outlook
+// Accounts, providers and identifiers are CentralCore's shared domain types
+// (`Account`, `AccountID`, `ProviderKind`, `ConversationKey`, `EmailAddress`).
 
-    public var displayName: String {
-        switch self {
-        case .gmail: "Gmail"
-        case .outlook: "Outlook"
-        }
-    }
-}
-
-public struct AccountID: Hashable, Sendable, Codable, CustomStringConvertible {
-    public let raw: String
-    public init(_ raw: String) { self.raw = raw }
-    public var description: String { raw }
-}
-
-public struct Account: Identifiable, Hashable, Sendable {
-    public let id: AccountID
-    public var provider: Provider
-    public var displayName: String
-    public var email: String
+extension Account {
     /// Index into the label hue palette; identifies the account in the unified inbox.
-    public var hue: Int
-
-    public init(id: AccountID, provider: Provider, displayName: String, email: String, hue: Int) {
-        self.id = id
-        self.provider = provider
-        self.displayName = displayName
-        self.email = email
-        self.hue = hue
-    }
+    public var hue: Int { sortOrder }
 }
 
 /// What a mailbox *is*, independent of what the provider calls it.
@@ -82,12 +56,8 @@ public enum MailboxScope: Hashable, Sendable {
 
 // MARK: - Conversations
 
-public struct ConversationID: Hashable, Sendable, Codable, Comparable, CustomStringConvertible {
-    public let raw: Int
-    public init(_ raw: Int) { self.raw = raw }
-    public static func < (a: Self, b: Self) -> Bool { a.raw < b.raw }
-    public var description: String { "c\(raw)" }
-}
+/// A list row is identified by its provider conversation inside its account.
+/// (`ConversationKey` comes from CentralCore and is what CentralSync queues actions on.)
 
 public struct Person: Hashable, Sendable, Codable {
     public var name: String
@@ -103,7 +73,7 @@ public struct Person: Hashable, Sendable, Codable {
 /// What the conversation list needs, and nothing more. Kept small so 100k of
 /// them can live in memory and diff cheaply.
 public struct ConversationSummary: Identifiable, Hashable, Sendable {
-    public let id: ConversationID
+    public let id: ConversationKey
     public var accountID: AccountID
     public var subject: String
     public var snippet: String
@@ -121,7 +91,7 @@ public struct ConversationSummary: Identifiable, Hashable, Sendable {
     /// The conversation includes a message the user sent.
     public var userReplied: Bool
 
-    public init(id: ConversationID, accountID: AccountID, subject: String, snippet: String, participants: [Person], date: Date,
+    public init(id: ConversationKey, accountID: AccountID, subject: String, snippet: String, participants: [Person], date: Date,
                 messageCount: Int, isUnread: Bool, isStarred: Bool, hasAttachments: Bool, mailboxIDs: Set<String>,
                 labelIDs: [String], userReplied: Bool) {
         self.id = id
@@ -148,7 +118,7 @@ public struct AttachmentID: Hashable, Sendable, Codable, CustomStringConvertible
     public var description: String { raw }
 }
 
-public struct Attachment: Identifiable, Hashable, Sendable {
+public struct AttachmentSummary: Identifiable, Hashable, Sendable {
     public let id: AttachmentID
     public var filename: String
     public var byteCount: Int
@@ -166,7 +136,8 @@ public struct MessageID: Hashable, Sendable, Codable {
     public init(_ raw: String) { self.raw = raw }
 }
 
-public struct Message: Identifiable, Hashable, Sendable {
+/// A message as the reader shows it.
+public struct MessageDetail: Identifiable, Hashable, Sendable {
     public let id: MessageID
     public var from: Person
     public var to: [Person]
@@ -177,7 +148,7 @@ public struct Message: Identifiable, Hashable, Sendable {
     public var html: String
     /// Plain-text preview for collapsed messages and accessibility.
     public var preview: String
-    public var attachments: [Attachment]
+    public var attachments: [AttachmentSummary]
     /// Message references remote (tracking-capable) resources.
     public var hasRemoteContent: Bool
     /// Layout-heavy marketing HTML that brings its own colours.
@@ -185,7 +156,7 @@ public struct Message: Identifiable, Hashable, Sendable {
     public var isFromUser: Bool
 
     public init(id: MessageID, from: Person, to: [Person], cc: [Person], date: Date, html: String, preview: String,
-                attachments: [Attachment], hasRemoteContent: Bool, isDesigned: Bool, isFromUser: Bool) {
+                attachments: [AttachmentSummary], hasRemoteContent: Bool, isDesigned: Bool, isFromUser: Bool) {
         self.id = id
         self.from = from
         self.to = to
@@ -202,9 +173,9 @@ public struct Message: Identifiable, Hashable, Sendable {
 
 public struct ConversationDetail: Identifiable, Sendable, Hashable {
     public var summary: ConversationSummary
-    public var messages: [Message]
-    public var id: ConversationID { summary.id }
-    public init(summary: ConversationSummary, messages: [Message]) {
+    public var messages: [MessageDetail]
+    public var id: ConversationKey { summary.id }
+    public init(summary: ConversationSummary, messages: [MessageDetail]) {
         self.summary = summary
         self.messages = messages
     }
@@ -251,8 +222,8 @@ public enum MailAction: Sendable, Hashable {
 public struct MailOperation: Sendable, Hashable, Identifiable {
     public let id: OperationID
     public var action: MailAction
-    public var conversationIDs: [ConversationID]
-    public init(id: OperationID = OperationID(), action: MailAction, conversationIDs: [ConversationID]) {
+    public var conversationIDs: [ConversationKey]
+    public init(id: OperationID = OperationID(), action: MailAction, conversationIDs: [ConversationKey]) {
         self.id = id
         self.action = action
         self.conversationIDs = conversationIDs
@@ -278,12 +249,12 @@ public struct DraftID: Hashable, Sendable, Codable {
 
 public enum ComposeMode: Sendable, Hashable {
     case new
-    case reply(ConversationID)
-    case replyAll(ConversationID)
-    case forward(ConversationID)
+    case reply(ConversationKey)
+    case replyAll(ConversationKey)
+    case forward(ConversationKey)
 }
 
-public struct DraftAttachment: Identifiable, Hashable, Sendable {
+public struct ComposeAttachment: Identifiable, Hashable, Sendable {
     public let id: UUID
     public var filename: String
     public var byteCount: Int
@@ -296,7 +267,8 @@ public struct DraftAttachment: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct Draft: Identifiable, Hashable, Sendable {
+/// The composer's state. Its `id` doubles as the outbox idempotency key.
+public struct ComposeDraft: Identifiable, Hashable, Sendable {
     public let id: DraftID
     public var mode: ComposeMode
     public var fromAccountID: AccountID
@@ -304,10 +276,10 @@ public struct Draft: Identifiable, Hashable, Sendable {
     public var cc: [String]
     public var subject: String
     public var body: String
-    public var attachments: [DraftAttachment]
+    public var attachments: [ComposeAttachment]
 
     public init(id: DraftID = DraftID(), mode: ComposeMode, fromAccountID: AccountID, to: [String] = [], cc: [String] = [],
-                subject: String = "", body: String = "", attachments: [DraftAttachment] = []) {
+                subject: String = "", body: String = "", attachments: [ComposeAttachment] = []) {
         self.id = id
         self.mode = mode
         self.fromAccountID = fromAccountID
@@ -332,10 +304,10 @@ public enum SendState: Sendable, Hashable {
 }
 
 public struct OutboxItem: Identifiable, Hashable, Sendable {
-    public var draft: Draft
+    public var draft: ComposeDraft
     public var state: SendState
     public var id: DraftID { draft.id }
-    public init(draft: Draft, state: SendState) {
+    public init(draft: ComposeDraft, state: SendState) {
         self.draft = draft
         self.state = state
     }

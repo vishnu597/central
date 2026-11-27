@@ -57,3 +57,9 @@ public struct ConversationKey: Hashable, Codable, Sendable, CustomStringConverti
 
     public var description: String { "\(account)/\(conversation)" }
 }
+
+extension ConversationKey: Comparable {
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.account, lhs.conversation) < (rhs.account, rhs.conversation)
+    }
+}

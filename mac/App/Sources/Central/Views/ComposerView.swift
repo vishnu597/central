@@ -74,14 +74,14 @@ struct ComposerView: View {
                     Button {
                         composer.draft.fromAccountID = account.id
                     } label: {
-                        Text("\(account.displayName) — \(account.email)")
+                        Text("\(account.displayName) — \(account.emailAddress)")
                     }
                 }
             } label: {
                 if let account = model.account(composer.draft.fromAccountID) {
                     HStack(spacing: 6) {
                         Circle().fill(Palette.hue(account.hue)).frame(width: 6, height: 6)
-                        Text(account.email).font(TypeScale.body).foregroundStyle(Palette.ink)
+                        Text(account.emailAddress).font(TypeScale.body).foregroundStyle(Palette.ink)
                         ProviderTag(account.provider.displayName)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 8, weight: .semibold))

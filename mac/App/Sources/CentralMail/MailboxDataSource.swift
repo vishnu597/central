@@ -40,17 +40,17 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     func accounts() async -> [Account]
     func mailboxes() async -> [Mailbox]
     func conversations(in scope: MailboxScope) async -> [ConversationSummary]
-    func conversation(_ id: ConversationID) async throws -> ConversationDetail
+    func conversation(_ id: ConversationKey) async throws -> ConversationDetail
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary]
 
     func enqueue(_ operation: MailOperation) async
     func retry(_ operation: OperationID) async
 
-    func saveDraft(_ draft: Draft) async throws -> Date
+    func saveDraft(_ draft: ComposeDraft) async throws -> Date
     func discardDraft(_ id: DraftID) async
     /// Hand a draft to the outbox. Must be idempotent per `DraftID` so a retry
     /// can never produce a duplicate send.
-    func send(_ draft: Draft) async
+    func send(_ draft: ComposeDraft) async
 
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error>
 

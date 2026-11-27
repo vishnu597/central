@@ -25,9 +25,9 @@ struct ToastItem: Identifiable {
 /// The last reversible change, kept so `z` can put it back.
 struct UndoEntry {
     let action: MailAction
-    let ids: [ConversationID]
+    let ids: [ConversationKey]
     let label: String
-    let cursor: ConversationID?
+    let cursor: ConversationKey?
 }
 
 /// All interface state. Lives on the main actor and only ever *awaits* the data
@@ -52,8 +52,8 @@ final class AppModel {
     var sidebarCursor: MailboxScope = .unified(.inbox)
     var conversations: [ConversationSummary] = []
     var hasLoadedList = false
-    var cursorID: ConversationID?
-    var bulk: Set<ConversationID> = []
+    var cursorID: ConversationKey?
+    var bulk: Set<ConversationKey> = []
     var focusedPane: Pane = .list
     var focusMode = false
     var sidebarVisible = true
@@ -67,16 +67,16 @@ final class AppModel {
 
     // Reader
     var detail: ConversationDetail?
-    var imagesAllowed: Set<ConversationID> = []
+    var imagesAllowed: Set<ConversationKey> = []
     var expandedMessages: Set<MessageID> = []
     var downloads: [AttachmentID: AttachmentDownload] = [:]
     /// Conversations the user explicitly marked unread; the reader won't
     /// silently mark them read again until the cursor leaves.
-    var keepUnread: Set<ConversationID> = []
+    var keepUnread: Set<ConversationKey> = []
 
     // Operations
     var operations: [OperationID: MailOperation] = [:]
-    var badges: [ConversationID: OperationBadgeState] = [:]
+    var badges: [ConversationKey: OperationBadgeState] = [:]
     var undoStack: [UndoEntry] = []
     var toasts: [ToastItem] = []
     var silentOperations: Set<OperationID> = []
@@ -103,7 +103,7 @@ final class AppModel {
     @ObservationIgnored private var prefixTask: Task<Void, Never>?
     @ObservationIgnored private var scheduledSends: [DraftID: Task<Void, Never>] = [:]
     @ObservationIgnored private var toastTimers: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var detailCache: [ConversationID: ConversationDetail] = [:]
+    @ObservationIgnored private var detailCache: [ConversationKey: ConversationDetail] = [:]
     @ObservationIgnored private var started = false
     /// The operation the "action" (undo) toast describes, so a failure can
     /// replace it instead of leaving a stale "Archived · Undo" on screen.
@@ -305,7 +305,7 @@ final class AppModel {
         bulk = bulk.filter { id in items.contains { $0.id == id } }
     }
 
-    func setCursor(_ id: ConversationID?) {
+    func setCursor(_ id: ConversationKey?) {
         if let old = cursorID, old != id { keepUnread.remove(old) }
         cursorID = id
         loadDetail()
@@ -328,7 +328,7 @@ final class AppModel {
         }
     }
 
-    func select(_ id: ConversationID) {
+    func select(_ id: ConversationKey) {
         focus(.list)
         setCursor(id)
     }
@@ -385,7 +385,7 @@ final class AppModel {
         imagesAllowed.insert(id)
     }
 
-    func download(_ attachment: Attachment) {
+    func download(_ attachment: AttachmentSummary) {
         if case .downloaded(let url) = downloads[attachment.id] {
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return
@@ -406,7 +406,7 @@ final class AppModel {
 
     /// Applies a change to the visible list immediately, then hands it to the
     /// data source's durable queue. The list never waits for the network.
-    func perform(_ action: MailAction, on ids: [ConversationID], label: String, silent: Bool = false) {
+    func perform(_ action: MailAction, on ids: [ConversationKey], label: String, silent: Bool = false) {
         guard !ids.isEmpty else { return }
         let removes = removesFromView(action)
         let idSet = Set(ids)
@@ -457,7 +457,7 @@ final class AppModel {
         )
     }
 
-    private func mutate(_ ids: Set<ConversationID>, _ change: (inout ConversationSummary) -> Void) {
+    private func mutate(_ ids: Set<ConversationKey>, _ change: (inout ConversationSummary) -> Void) {
         for i in conversations.indices where ids.contains(conversations[i].id) { change(&conversations[i]) }
         if searchResults != nil {
             for i in searchResults!.indices where ids.contains(searchResults![i].id) { change(&searchResults![i]) }
@@ -675,12 +675,12 @@ final class AppModel {
     func openComposer(_ mode: ComposeMode) {
         if let composer, !composer.draft.isEmpty { composer.flushSave() }
         let fallback = accounts.first?.id ?? AccountID("work")
-        var draft = Draft(mode: mode, fromAccountID: fallback)
+        var draft = ComposeDraft(mode: mode, fromAccountID: fallback)
         if case .new = mode, case .mailbox(let a, _) = scope { draft.fromAccountID = a }
         if let d = readerDetail, mode != .new {
             let summary = d.summary
             draft.fromAccountID = summary.accountID
-            let me = account(summary.accountID)?.email.lowercased()
+            let me = account(summary.accountID)?.emailAddress.lowercased()
             let last = d.messages.last(where: { !$0.isFromUser }) ?? d.messages.last
             let base = summary.subject.replacingOccurrences(of: #"^(re|fwd?):\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             switch mode {
@@ -726,7 +726,7 @@ final class AppModel {
         }, countdown: Motion.undoWindow)
     }
 
-    private func restoreDraft(_ draft: Draft) {
+    private func restoreDraft(_ draft: ComposeDraft) {
         composer = ComposerModel(draft: draft, data: data)
         dismissToast(key: "draft")
     }

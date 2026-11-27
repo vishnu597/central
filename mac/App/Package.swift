@@ -9,10 +9,12 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../Packages/CentralDesign"),
+        .package(path: "../Packages/CentralCore"),
     ],
     targets: [
         .target(
             name: "CentralMail",
+            dependencies: [.product(name: "CentralCore", package: "CentralCore")],
             path: "Sources/CentralMail"
         ),
         .executableTarget(

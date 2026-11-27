@@ -146,7 +146,7 @@ private struct ConversationReader: View {
 
 private struct CollapsedMessage: View {
     @Environment(AppModel.self) private var model
-    let message: Message
+    let message: MessageDetail
     @State private var hovering = false
 
     var body: some View {
@@ -184,7 +184,7 @@ private struct CollapsedMessage: View {
 private struct MessageCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
-    let message: Message
+    let message: MessageDetail
     let conversation: ConversationSummary
     let collapsible: Bool
     @State private var bodyHeight: CGFloat = 80
@@ -253,7 +253,7 @@ private struct MessageCard: View {
     }
 
     private var recipientLine: String {
-        let me = model.account(conversation.accountID)?.email.lowercased()
+        let me = model.account(conversation.accountID)?.emailAddress.lowercased()
         func name(_ p: Person) -> String { p.email.lowercased() == me ? "me" : p.displayName }
         var line = "to " + message.to.map(name).joined(separator: ", ")
         if !message.cc.isEmpty { line += "  ·  cc " + message.cc.map(name).joined(separator: ", ") }
@@ -291,7 +291,7 @@ private struct RemoteContentNotice: View {
 
 private struct AttachmentTile: View {
     @Environment(AppModel.self) private var model
-    let attachment: Attachment
+    let attachment: AttachmentSummary
     @State private var hovering = false
 
     var body: some View {

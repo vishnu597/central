@@ -74,7 +74,7 @@ struct ConversationListView: View {
                             bulkMode: !model.bulk.isEmpty,
                             badge: model.badges[c.id],
                             accountHue: model.isUnifiedScope ? model.account(c.accountID)?.hue : nil,
-                            me: model.account(c.accountID)?.email
+                            me: model.account(c.accountID)?.emailAddress
                         )
                         .id(c.id)
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.xs, bottom: 0, trailing: Space.xs))
@@ -226,7 +226,7 @@ struct ConversationRow: View {
 
 private struct RowMenu: View {
     @Environment(AppModel.self) private var model
-    let id: ConversationID
+    let id: ConversationKey
 
     var body: some View {
         let c = model.visibleConversations.first { $0.id == id }
