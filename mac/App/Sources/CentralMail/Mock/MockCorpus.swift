@@ -20,14 +20,14 @@ enum MockCorpus {
     static let user = Person(name: "Maya Chen", email: "maya@fieldnote.studio")
 
     static let accounts: [Account] = [
-        Account(id: AccountID("work"), provider: .gmail, displayName: "Fieldnote", email: "maya@fieldnote.studio", hue: 0),
-        Account(id: AccountID("home"), provider: .gmail, displayName: "Personal", email: "maya.chen.notes@gmail.com", hue: 2),
-        Account(id: AccountID("harbor"), provider: .outlook, displayName: "Harbor Partners", email: "m.chen@harborpartners.co", hue: 1),
+        Account(id: AccountID("work"), provider: .gmail, emailAddress: "maya@fieldnote.studio", displayName: "Fieldnote", createdAt: Date(timeIntervalSince1970: 0), sortOrder: 0),
+        Account(id: AccountID("home"), provider: .gmail, emailAddress: "maya.chen.notes@gmail.com", displayName: "Personal", createdAt: Date(timeIntervalSince1970: 0), sortOrder: 2),
+        Account(id: AccountID("harbor"), provider: .outlook, emailAddress: "m.chen@harborpartners.co", displayName: "Harbor Partners", createdAt: Date(timeIntervalSince1970: 0), sortOrder: 1),
     ]
 
     static func userAddress(_ account: AccountID) -> Person {
         let a = accounts.first { $0.id == account }!
-        return Person(name: user.name, email: a.email)
+        return Person(name: user.name, email: a.emailAddress)
     }
 
     static func mailboxes() -> [Mailbox] {
@@ -260,4 +260,14 @@ enum MockCorpus {
     /// Minutes before `now` for the n-th generated conversation: dense today,
     /// thinning out over roughly a year.
     static func minutesAgo(index i: Int) -> Double { 2400 + 4 * pow(Double(i), 1.35) }
+}
+
+extension ConversationKey {
+    /// Mock conversations are numbered `c<n>` inside their account.
+    static func mock(_ number: Int, _ account: AccountID) -> ConversationKey {
+        ConversationKey(account: account, conversation: ConversationID("c\(number)"))
+    }
+
+    /// The mock number, used to seed deterministic content.
+    var mockNumber: Int { Int(conversation.rawValue.dropFirst()) ?? 0 }
 }

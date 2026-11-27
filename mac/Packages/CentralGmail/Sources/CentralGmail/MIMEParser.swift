@@ -13,7 +13,7 @@ public struct ParsedAttachment: Sendable, Equatable {
 }
 
 public struct ParsedMail: Sendable, Equatable {
-    public var headers: [MailHeader] = []
+    public var headers: [MessageHeader] = []
     public var plainText: String?
     public var html: String?
     public var attachments: [ParsedAttachment] = []
@@ -41,7 +41,7 @@ public enum MIMEParser {
 
     public static func parse(payload: MIMEPart) throws -> ParsedMail {
         var result = ParsedMail()
-        result.headers = (payload.headers ?? []).map { MailHeader(name: $0.name, value: decodeHeader($0.value)) }
+        result.headers = (payload.headers ?? []).map { MessageHeader(name: $0.name, value: decodeHeader($0.value)) }
         var count = 0
         try parseAPIPart(payload, depth: 0, count: &count, into: &result)
         return result
@@ -159,10 +159,10 @@ public enum MIMEParser {
         count += 1
         guard depth <= 40, count <= 2000 else { throw GmailError.invalidArgument("MIME nesting/part limit exceeded") }
     }
-    private static func header(_ name: String, in headers: [MailHeader]) -> String? {
+    private static func header(_ name: String, in headers: [MessageHeader]) -> String? {
         headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
-    private static func splitHeaders(_ data: Data) -> ([MailHeader], Data) {
+    private static func splitHeaders(_ data: Data) -> ([MessageHeader], Data) {
         let separator: Range<Data.Index>?
         if let crlf = data.range(of: Data("\r\n\r\n".utf8)) { separator = crlf }
         else { separator = data.range(of: Data("\n\n".utf8)) }
@@ -175,7 +175,7 @@ public enum MIMEParser {
                 unfolded[unfolded.count - 1] += " " + line.trimmingCharacters(in: .whitespaces)
             } else { unfolded.append(line) }
         }
-        let headers = unfolded.compactMap { line -> MailHeader? in
+        let headers = unfolded.compactMap { line -> MessageHeader? in
             guard let colon = line.firstIndex(of: ":") else { return nil }
             return .init(name: String(line[..<colon]), value: line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
         }

@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public struct MailSubscription: Codable, Sendable, Equatable, Identifiable {
+public struct GraphSubscription: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let expirationDateTime: Date
     public let resource: String?
@@ -55,26 +55,26 @@ public protocol NotificationRelayChannel: Sendable {
     func events() async throws -> AsyncThrowingStream<RelayEvent, any Error>
 }
 public protocol SubscriptionStore: Sendable {
-    func load() async throws -> MailSubscription?
-    func save(_ subscription: MailSubscription?) async throws
+    func load() async throws -> GraphSubscription?
+    func save(_ subscription: GraphSubscription?) async throws
 }
 
 extension GraphMailProvider {
     public func createSubscription(relay: RelayConfiguration, resource: String = "me/messages",
-                                   expiration: Date = Date.now.addingTimeInterval(6 * 86400)) async throws -> MailSubscription {
+                                   expiration: Date = Date.now.addingTimeInterval(6 * 86400)) async throws -> GraphSubscription {
         try validateSubscriptionExpiration(expiration)
         guard resource == "me/messages" || resource == "me/mailFolders('inbox')/messages" else { throw OutlookError.invalidArgument("Unsupported mail subscription resource") }
         let date = ISO8601DateFormatter().string(from: expiration)
-        return try await post(MailSubscription.self, path: "subscriptions", body: .object([
+        return try await post(GraphSubscription.self, path: "subscriptions", body: .object([
             "changeType": .string("created,updated,deleted"), "resource": .string(resource),
             "notificationUrl": .string(relay.notificationURL.absoluteString), "lifecycleNotificationUrl": .string(relay.lifecycleURL.absoluteString),
             "expirationDateTime": .string(date), "clientState": .string(relay.clientState), "includeResourceData": .bool(false)]))
     }
-    public func renewSubscription(id: String, expiration: Date = Date.now.addingTimeInterval(6 * 86400)) async throws -> MailSubscription {
+    public func renewSubscription(id: String, expiration: Date = Date.now.addingTimeInterval(6 * 86400)) async throws -> GraphSubscription {
         try validateSubscriptionExpiration(expiration)
         let response = try await transport.request(transport.url("subscriptions/\(GraphTransport.segment(id))"), method: "PATCH",
             body: Wire.encoder().encode(JSONValue.object(["expirationDateTime": .string(ISO8601DateFormatter().string(from: expiration))])))
-        return try Wire.decoder().decode(MailSubscription.self, from: response.data)
+        return try Wire.decoder().decode(GraphSubscription.self, from: response.data)
     }
     public func reauthorizeSubscription(id: String) async throws {
         _ = try await transport.request(transport.url("subscriptions/\(GraphTransport.segment(id))/reauthorize"), method: "POST", safety: .never)
@@ -100,19 +100,19 @@ public enum RecoveryEvent: Sendable {
 public actor MailRecoveryController {
     private let provider: GraphMailProvider
     private let folders: [String]
-    private let syncStore: any FolderSyncStore
+    private let syncStore: any GraphFolderSyncStore
     private let subscriptionStore: (any SubscriptionStore)?
     private let relay: (any NotificationRelayChannel)?
     private let relayConfiguration: RelayConfiguration?
     private let pollInterval: TimeInterval
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let onEvent: @Sendable (RecoveryEvent) async -> Void
-    private var subscription: MailSubscription?
+    private var subscription: GraphSubscription?
     private var running = false
     private var recovering = false
     private var pending = false
 
-    public init(provider: GraphMailProvider, folderIDs: [String], syncStore: any FolderSyncStore,
+    public init(provider: GraphMailProvider, folderIDs: [String], syncStore: any GraphFolderSyncStore,
                 subscriptionStore: (any SubscriptionStore)? = nil, relay: (any NotificationRelayChannel)? = nil,
                 relayConfiguration: RelayConfiguration? = nil, pollInterval: TimeInterval = 60,
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },

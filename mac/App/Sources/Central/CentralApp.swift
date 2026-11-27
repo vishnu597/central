@@ -1,6 +1,7 @@
 import AppKit
 import CentralDesign
 import CentralMail
+import CentralMailLive
 import SwiftUI
 
 @main
@@ -10,10 +11,20 @@ struct CentralApp: App {
     @AppStorage("CentralAppearance") private var appearance = "system"
 
     init() {
-        // The mock builds its corpus lazily on its own actor, so this is free.
-        let conversationCount = UserDefaults.standard.integer(forKey: "CentralMockConversations")
-        let mock = MockMailboxDataSource(conversationCount: conversationCount > 0 ? conversationCount : 6_000)
-        _model = State(initialValue: AppModel(data: mock, mock: mock))
+        let defaults = UserDefaults.standard
+        // Demo scenes and window snapshots are authored against the mock corpus.
+        let useMock = defaults.bool(forKey: "CentralMockData")
+            || defaults.string(forKey: "CentralScene") != nil || defaults.string(forKey: "CentralSnapshot") != nil
+        if useMock {
+            // The mock builds its corpus lazily on its own actor, so this is free.
+            let conversationCount = defaults.integer(forKey: "CentralMockConversations")
+            let mock = MockMailboxDataSource(conversationCount: conversationCount > 0 ? conversationCount : 6_000)
+            _model = State(initialValue: AppModel(data: mock, mock: mock))
+        } else {
+            // Store, sync engine and providers open on a background task; the UI starts at once.
+            let live = LiveLaunch.make()
+            _model = State(initialValue: AppModel(data: live.data, connector: live.connector))
+        }
     }
 
     var body: some Scene {

@@ -24,10 +24,12 @@ struct ToastItem: Identifiable {
 
 /// The last reversible change, kept so `z` can put it back.
 struct UndoEntry {
+    /// The operation being undone; the data source reverts it through the sync engine when it can.
+    let operation: OperationID
     let action: MailAction
-    let ids: [ConversationID]
+    let ids: [ConversationKey]
     let label: String
-    let cursor: ConversationID?
+    let cursor: ConversationKey?
 }
 
 /// All interface state. Lives on the main actor and only ever *awaits* the data
@@ -37,6 +39,8 @@ final class AppModel {
     let data: any MailboxDataSource
     /// Developer controls, present only when running on mock data.
     let mock: MockMailboxDataSource?
+    /// Real sign-in (CentralAuth). `nil` on mock data, where onboarding is simulated.
+    let connector: (any AccountConnecting)?
 
     // Accounts & mailboxes
     var accounts: [Account] = []
@@ -52,8 +56,10 @@ final class AppModel {
     var sidebarCursor: MailboxScope = .unified(.inbox)
     var conversations: [ConversationSummary] = []
     var hasLoadedList = false
-    var cursorID: ConversationID?
-    var bulk: Set<ConversationID> = []
+    /// More rows exist below the loaded window.
+    var listHasMore = false
+    var cursorID: ConversationKey?
+    var bulk: Set<ConversationKey> = []
     var focusedPane: Pane = .list
     var focusMode = false
     var sidebarVisible = true
@@ -67,16 +73,16 @@ final class AppModel {
 
     // Reader
     var detail: ConversationDetail?
-    var imagesAllowed: Set<ConversationID> = []
+    var imagesAllowed: Set<ConversationKey> = []
     var expandedMessages: Set<MessageID> = []
     var downloads: [AttachmentID: AttachmentDownload] = [:]
     /// Conversations the user explicitly marked unread; the reader won't
     /// silently mark them read again until the cursor leaves.
-    var keepUnread: Set<ConversationID> = []
+    var keepUnread: Set<ConversationKey> = []
 
     // Operations
     var operations: [OperationID: MailOperation] = [:]
-    var badges: [ConversationID: OperationBadgeState] = [:]
+    var badges: [ConversationKey: OperationBadgeState] = [:]
     var undoStack: [UndoEntry] = []
     var toasts: [ToastItem] = []
     var silentOperations: Set<OperationID> = []
@@ -96,6 +102,10 @@ final class AppModel {
 
     // Tasks
     @ObservationIgnored private var listToken = UUID()
+    @ObservationIgnored private var listCursor: ListCursor?
+    @ObservationIgnored private var loadingMore = false
+    /// Rows fetched per page. The list never loads a whole mailbox.
+    static let pageSize = 200
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var markReadTask: Task<Void, Never>?
@@ -103,15 +113,16 @@ final class AppModel {
     @ObservationIgnored private var prefixTask: Task<Void, Never>?
     @ObservationIgnored private var scheduledSends: [DraftID: Task<Void, Never>] = [:]
     @ObservationIgnored private var toastTimers: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var detailCache: [ConversationID: ConversationDetail] = [:]
+    @ObservationIgnored private var detailCache: [ConversationKey: ConversationDetail] = [:]
     @ObservationIgnored private var started = false
     /// The operation the "action" (undo) toast describes, so a failure can
     /// replace it instead of leaving a stale "Archived · Undo" on screen.
     @ObservationIgnored private var actionToastOperation: OperationID?
 
-    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil) {
+    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil, connector: (any AccountConnecting)? = nil) {
         self.data = data
         self.mock = mock
+        self.connector = connector
         self.onboardingVisible = !UserDefaults.standard.bool(forKey: "CentralOnboarded")
     }
 
@@ -125,9 +136,11 @@ final class AppModel {
             async let m = data.mailboxes()
             accounts = await a
             mailboxes = await m
+            // Live data with nothing connected yet: sign-in is the only useful first screen.
+            if connector != nil && accounts.isEmpty { onboardingVisible = true }
             await reloadList(resetCursor: true)
             runLaunchScene()
-            WindowSnapshot.runIfRequested { [weak self] in self?.panesHaveKeyboard ?? true }
+            WindowSnapshot.runIfRequested { self.panesHaveKeyboard }
         }
         let events = data.events()
         Task { [weak self] in
@@ -291,9 +304,14 @@ final class AppModel {
         listToken = token
         let scope = self.scope
         let previousIndex = cursorIndex
-        let items = await data.conversations(in: scope)
+        // Refreshes keep the window the user has scrolled through; a new scope starts at one page.
+        let limit = resetCursor ? Self.pageSize : max(Self.pageSize, conversations.count)
+        let page = await data.conversations(in: scope, after: nil, limit: limit)
         guard token == listToken else { return }
+        let items = page.items
         conversations = items
+        listCursor = page.next
+        listHasMore = page.next != nil
         hasLoadedList = true
         guard searchResults == nil else { return }
         if resetCursor {
@@ -305,7 +323,24 @@ final class AppModel {
         bulk = bulk.filter { id in items.contains { $0.id == id } }
     }
 
-    func setCursor(_ id: ConversationID?) {
+    /// Fetches the next page when a row near the end of the loaded window appears.
+    func loadMoreIfNeeded(_ id: ConversationKey) {
+        guard searchResults == nil, listHasMore, !loadingMore, let cursor = listCursor else { return }
+        guard let index = conversations.lastIndex(where: { $0.id == id }), index >= conversations.count - 40 else { return }
+        loadingMore = true
+        let token = listToken, scope = self.scope
+        Task {
+            defer { loadingMore = false }
+            let page = await data.conversations(in: scope, after: cursor, limit: Self.pageSize)
+            guard token == listToken else { return }
+            let known = Set(conversations.map(\.id))
+            conversations += page.items.filter { !known.contains($0.id) }
+            listCursor = page.next
+            listHasMore = page.next != nil
+        }
+    }
+
+    func setCursor(_ id: ConversationKey?) {
         if let old = cursorID, old != id { keepUnread.remove(old) }
         cursorID = id
         loadDetail()
@@ -324,11 +359,13 @@ final class AppModel {
             let items = visibleConversations
             guard !items.isEmpty else { return }
             let i = cursorIndex ?? -1
-            setCursor(items[min(max(i + delta, 0), items.count - 1)].id)
+            let next = items[min(max(i + delta, 0), items.count - 1)].id
+            setCursor(next)
+            loadMoreIfNeeded(next)
         }
     }
 
-    func select(_ id: ConversationID) {
+    func select(_ id: ConversationKey) {
         focus(.list)
         setCursor(id)
     }
@@ -385,7 +422,7 @@ final class AppModel {
         imagesAllowed.insert(id)
     }
 
-    func download(_ attachment: Attachment) {
+    func download(_ attachment: AttachmentSummary) {
         if case .downloaded(let url) = downloads[attachment.id] {
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return
@@ -406,7 +443,7 @@ final class AppModel {
 
     /// Applies a change to the visible list immediately, then hands it to the
     /// data source's durable queue. The list never waits for the network.
-    func perform(_ action: MailAction, on ids: [ConversationID], label: String, silent: Bool = false) {
+    func perform(_ action: MailAction, on ids: [ConversationKey], label: String, silent: Bool = false) {
         guard !ids.isEmpty else { return }
         let removes = removesFromView(action)
         let idSet = Set(ids)
@@ -442,7 +479,7 @@ final class AppModel {
         }
         guard !silent else { return }
         if action.inverse != nil {
-            undoStack.append(UndoEntry(action: action, ids: ids, label: label, cursor: removes ? ids.first : cursorID))
+            undoStack.append(UndoEntry(operation: op.id, action: action, ids: ids, label: label, cursor: removes ? ids.first : cursorID))
             if undoStack.count > 20 { undoStack.removeFirst() }
         }
         let count = ids.count
@@ -457,7 +494,7 @@ final class AppModel {
         )
     }
 
-    private func mutate(_ ids: Set<ConversationID>, _ change: (inout ConversationSummary) -> Void) {
+    private func mutate(_ ids: Set<ConversationKey>, _ change: (inout ConversationSummary) -> Void) {
         for i in conversations.indices where ids.contains(conversations[i].id) { change(&conversations[i]) }
         if searchResults != nil {
             for i in searchResults!.indices where ids.contains(searchResults![i].id) { change(&searchResults![i]) }
@@ -492,7 +529,9 @@ final class AppModel {
         if case .setUnread(let v) = inverse { mutate(Set(entry.ids)) { $0.isUnread = v } }
         showToast(key: "action", message: "Undid \(entry.label.lowercased())", tone: .success, lifetime: 2)
         Task {
-            await data.enqueue(op)
+            // Prefer the engine's undo (restores each conversation's prior state, or cancels
+            // the change before it ever reaches the server); fall back to the inverse action.
+            if await !data.undo(entry.operation) { await data.enqueue(op) }
             await reloadList()
             if let c = entry.cursor, visibleConversations.contains(where: { $0.id == c }) { setCursor(c) }
         }
@@ -675,12 +714,12 @@ final class AppModel {
     func openComposer(_ mode: ComposeMode) {
         if let composer, !composer.draft.isEmpty { composer.flushSave() }
         let fallback = accounts.first?.id ?? AccountID("work")
-        var draft = Draft(mode: mode, fromAccountID: fallback)
+        var draft = ComposeDraft(mode: mode, fromAccountID: fallback)
         if case .new = mode, case .mailbox(let a, _) = scope { draft.fromAccountID = a }
         if let d = readerDetail, mode != .new {
             let summary = d.summary
             draft.fromAccountID = summary.accountID
-            let me = account(summary.accountID)?.email.lowercased()
+            let me = account(summary.accountID)?.emailAddress.lowercased()
             let last = d.messages.last(where: { !$0.isFromUser }) ?? d.messages.last
             let base = summary.subject.replacingOccurrences(of: #"^(re|fwd?):\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             switch mode {
@@ -726,7 +765,7 @@ final class AppModel {
         }, countdown: Motion.undoWindow)
     }
 
-    private func restoreDraft(_ draft: Draft) {
+    private func restoreDraft(_ draft: ComposeDraft) {
         composer = ComposerModel(draft: draft, data: data)
         dismissToast(key: "draft")
     }
@@ -767,6 +806,13 @@ final class AppModel {
     }
 
     // MARK: - Onboarding
+
+    /// A real sign-in finished: show the account and its first synced page.
+    func accountConnected(_ account: Account) async {
+        accounts = await data.accounts()
+        mailboxes = await data.mailboxes()
+        await reloadList(resetCursor: cursorID == nil)
+    }
 
     func finishOnboarding() {
         UserDefaults.standard.set(true, forKey: "CentralOnboarded")
@@ -854,6 +900,13 @@ final class AppModel {
             scheduleMailboxRefresh()
         case .outbox(let item):
             handleOutbox(item)
+        case .conversationsChanged:
+            Task { await reloadList() }
+            scheduleMailboxRefresh()
+        case .authenticationRequired(let id):
+            let name = account(id)?.emailAddress ?? "an account"
+            showToast(key: "auth-\(id)", message: "Reconnect \(name)", detail: "Changes are saved and will sync after you sign in again.",
+                      tone: .failure, lifetime: 10)
         }
     }
 

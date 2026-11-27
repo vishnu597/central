@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// Facade the app talks to: owns the operation queue, the outbox and the undo stack,

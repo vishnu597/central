@@ -30,7 +30,7 @@ public enum MailboxAction: Hashable, Codable, Sendable, CustomStringConvertible 
         case label(LabelID)
         case existence
 
-        var isCoalescable: Bool { self != .existence }
+        public var isCoalescable: Bool { self != .existence }
     }
 
     public var dimension: Dimension {

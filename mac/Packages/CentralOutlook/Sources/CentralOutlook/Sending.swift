@@ -75,7 +75,7 @@ actor SendCoordinator {
             _ = try await provider.transport.request(provider.transport.url("me/messages/\(GraphTransport.segment(record.draftID))/send"),
                                                       method: "POST", safety: .never)
         } catch {
-            let definitivelyRejected = (error as? GraphHTTPError).map { (400..<500).contains($0.status) && $0.status != 408 } ?? (error is ReauthenticationRequired)
+            let definitivelyRejected = (error as? GraphHTTPError).map { (400..<500).contains($0.status) && $0.status != 408 } ?? (error is OAuthError)
             _ = try await ledger.transition(operationID: operationID, from: .submitting, to: definitivelyRejected ? .ready : .uncertain)
             if definitivelyRejected || error is CancellationError { throw error }
             // Graph can accept a send before the transport reports failure. Check instead of replaying.
@@ -98,17 +98,25 @@ actor SendCoordinator {
 extension GraphMailProvider {
     /// First check the immutable draft ID, then scan Sent Items headers. Header filtering isn't supported by Graph.
     /// The bounded scan can miss a very busy mailbox; that yields uncertain and never authorizes a resend.
-    public func findSentMessage(for record: SendRecord, maximumPages: Int = 20) async throws -> MailMessage? {
+    public func findSentMessage(for record: SendRecord, maximumPages: Int = 20) async throws -> GraphMessage? {
         guard maximumPages > 0 else { throw OutlookError.invalidArgument("maximumPages must be positive") }
         do {
             let existing = try await message(id: record.draftID)
             if existing.isDraft == false { return existing }
         } catch let error as GraphHTTPError where error.status == 404 { /* Sent copy can become visible later. */ }
         guard let correlation = record.correlationID else { return nil }
-        let since = ISO8601DateFormatter().string(from: record.createdAt.addingTimeInterval(-300))
+        return try await findSentMessage(correlationID: correlation, since: record.createdAt.addingTimeInterval(-300),
+                                         maximumPages: maximumPages)
+    }
+
+    /// Scans Sent Items (newest first, sent on or after `since`) for the correlation header
+    /// added at draft creation / `sendMail`. `nil` never proves the message wasn't sent.
+    public func findSentMessage(correlationID correlation: String, since date: Date, maximumPages: Int = 20) async throws -> GraphMessage? {
+        guard maximumPages > 0 else { throw OutlookError.invalidArgument("maximumPages must be positive") }
+        let since = ISO8601DateFormatter().string(from: date)
         var next: URL?; var seen = Set<URL>()
         for _ in 0..<maximumPages {
-            let page = try await get(MailPage<MailMessage>.self, path: "me/mailFolders/sentitems/messages", query: [
+            let page = try await get(GraphPage<GraphMessage>.self, path: "me/mailFolders/sentitems/messages", query: [
                 .init(name: "$select", value: "id,isDraft,sentDateTime,internetMessageHeaders"), .init(name: "$top", value: "100"),
                 .init(name: "$filter", value: "sentDateTime ge \(since)"), .init(name: "$orderby", value: "sentDateTime desc")], continuation: next)
             if let match = page.value.first(where: { $0.isDraft == false && $0.internetMessageHeaders?.contains(where: {

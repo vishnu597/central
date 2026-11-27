@@ -18,7 +18,7 @@ import Testing
 }
 
 @Test func gmailPayloadIsDecodedOnceAndRemoteAttachmentsRemainLazy() throws {
-    let message = try JSONDecoder().decode(MailMessage.self, from: loadFixture("message-full"))
+    let message = try JSONDecoder().decode(GmailMessage.self, from: loadFixture("message-full"))
     let parsed = try MIMEParser.parse(payload: #require(message.payload))
     #expect(parsed.header("subject") == "Hello ✓")
     #expect(parsed.plainText == "Price = 3D")
@@ -66,8 +66,8 @@ import Testing
 
 @Test func builderRoundTripsUnicodeRepliesInlineImagesAndFiles() throws {
     let filename = String(repeating: "résumé", count: 30) + ".pdf"
-    let mail = OutgoingMail(from: try MailAddress("sender@example.com", displayName: "José Sender"),
-                            to: [try MailAddress("recipient@example.com")], bcc: [try MailAddress("hidden@example.com")],
+    let mail = OutgoingMail(from: try GmailAddress("sender@example.com", displayName: "José Sender"),
+                            to: [try GmailAddress("recipient@example.com")], bcc: [try GmailAddress("hidden@example.com")],
                             subject: String(repeating: "Hello ✓ ", count: 20), plainText: "Hello\nworld", html: "<p>Hello<img src=\"cid:logo\"></p>",
                             attachments: [.init(filename: "logo.png", mimeType: "image/png", data: Data([0, 1, 255]), contentID: "logo"),
                                           .init(filename: filename, mimeType: "application/pdf", data: Data([9, 8, 7]))],
@@ -94,8 +94,8 @@ import Testing
 }
 
 @Test func builderRejectsHeaderInjectionAndInvalidRecipients() throws {
-    #expect(throws: GmailError.self) { try MailAddress("victim@example.com\r\nBcc: bad@example.com") }
-    var mail = OutgoingMail(from: try MailAddress("s@example.com"), to: [try MailAddress("r@example.com")], subject: "hello\r\nBcc: bad@example.com")
+    #expect(throws: GmailError.self) { try GmailAddress("victim@example.com\r\nBcc: bad@example.com") }
+    var mail = OutgoingMail(from: try GmailAddress("s@example.com"), to: [try GmailAddress("r@example.com")], subject: "hello\r\nBcc: bad@example.com")
     #expect(throws: GmailError.self) { try MessageBuilder.build(mail) }
     mail.subject = "safe"
     mail.messageID = "<bad@example.com>\r\nX: evil"

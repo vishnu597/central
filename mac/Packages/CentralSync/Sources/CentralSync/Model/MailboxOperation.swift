@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// Lifecycle of a queued mailbox operation.

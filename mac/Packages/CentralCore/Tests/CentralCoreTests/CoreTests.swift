@@ -1,0 +1,45 @@
+import CentralCore
+import Foundation
+import Testing
+
+@Test func identifiersEncodeAsBareStrings() throws {
+    let key = ConversationKey(account: "acc", conversation: "t1")
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let data = try encoder.encode(key)
+    #expect(String(decoding: data, as: UTF8.self) == #"{"account":"acc","conversation":"t1"}"#)
+    #expect(try JSONDecoder().decode(ConversationKey.self, from: data) == key)
+}
+
+@Test func emailAddressMatchesGraphShape() throws {
+    let json = Data(#"{"name":"Sam","address":"sam@example.com"}"#.utf8)
+    let address = try JSONDecoder().decode(EmailAddress.self, from: json)
+    #expect(address == EmailAddress("sam@example.com", name: "Sam"))
+    #expect(address.domain == "example.com")
+    #expect(address.description == "Sam <sam@example.com>")
+}
+
+@Test func mailboxActionsInvertAgainstPriorState() {
+    let prior = ConversationState(isRead: false, isStarred: true, location: .inbox, labels: ["L1"])
+    #expect(MailboxAction.archive.inverse(restoring: prior) == .moveToInbox)
+    #expect(MailboxAction.markRead.inverse(restoring: prior) == .markUnread)
+    #expect(MailboxAction.addLabel("L1").inverse(restoring: prior) == nil)
+    #expect(MailboxAction.removeLabel("L1").inverse(restoring: prior) == .addLabel("L1"))
+    #expect(MailboxAction.archive.applied(to: prior)?.location == .archive)
+    #expect(MailboxAction.deletePermanently.applied(to: prior) == nil)
+}
+
+@Test func errorClassification() {
+    #expect(MailProviderError.classify(URLError(.notConnectedToInternet)) == .offline)
+    #expect(MailProviderError.classify(URLError(.timedOut)) == .timedOut)
+    #expect(MailProviderError.classify(MailProviderError.notFound) == .notFound)
+}
+
+@Test func addressListParsing() {
+    let parsed = EmailAddress.parseList(#""Doe, Jane" <jane@example.com>, bob@example.com, Team: a@x.com, Sam <b@x.com>; nope"#)
+    #expect(parsed == [
+        EmailAddress("jane@example.com", name: "Doe, Jane"), EmailAddress("bob@example.com"),
+        EmailAddress("a@x.com"), EmailAddress("b@x.com", name: "Sam"),
+    ])
+    #expect(EmailAddress.parse("carol@example.com (Carol)") == EmailAddress("carol@example.com", name: "Carol"))
+}

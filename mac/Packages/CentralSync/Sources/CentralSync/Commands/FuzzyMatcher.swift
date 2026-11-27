@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 /// Small, deterministic fuzzy scorer for the command palette. Higher is better; `nil`

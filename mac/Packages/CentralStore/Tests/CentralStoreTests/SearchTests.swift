@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import Testing
 @testable import CentralStore
@@ -5,14 +6,14 @@ import Testing
 /// A small corpus with known answers.
 struct SearchCorpus {
     let f: Fixture
-    var ids: [String: MessageID] = [:]
+    var ids: [String: MessageRowID] = [:]
 
     static func make() async throws -> SearchCorpus {
         let f = try await Fixture.make()
         var corpus = SearchCorpus(f: f)
-        let messages: [NewMessage] = [
+        let messages: [RemoteMessage] = [
             msg("budget-alex", thread: "t1", from: alex, subject: "Q3 budget draft", body: "Here is the budget spreadsheet for Q3.", date: daysAgo(2),
-                attachments: [NewAttachment(providerAttachmentId: "x1", filename: "budget-q3.xlsx")]),
+                attachments: [RemoteAttachment(providerAttachmentId: "x1", filename: "budget-q3.xlsx")]),
             msg("budget-sam", thread: "t2", from: sam, subject: "Lunch?", body: "Is the budget approved? Let's grab lunch.", date: daysAgo(10), read: true),
             msg("alex-noatt", thread: "t3", from: alex, subject: "Offsite agenda", body: "Agenda for the offsite. Budget TBD.", date: daysAgo(40), read: true, starred: true),
             msg("invoice", thread: "t4", from: EmailAddress(name: "Billing", address: "billing@isp.net"), subject: "Your invoice", body: "Upgrade to a cheaper internet plan today.", date: daysAgo(100), labels: ["INBOX", "Label_1"]),
@@ -217,14 +218,14 @@ struct SearchCorpus {
 // MARK: - Hooks
 
 struct FakeSemantic: SemanticCandidateProvider {
-    let ids: [MessageID]
+    let ids: [MessageRowID]
     func candidates(for query: SearchQuery, text: String, limit: Int) async throws -> [SemanticCandidate] {
         ids.enumerated().map { SemanticCandidate(messageID: $1, similarity: 1 - Double($0) * 0.1) }
     }
 }
 
 struct ReverseReranker: SearchReranker {
-    func rerank(query: SearchQuery, candidates: [RerankCandidate]) async throws -> [MessageID] {
+    func rerank(query: SearchQuery, candidates: [RerankCandidate]) async throws -> [MessageRowID] {
         candidates.map(\.hit.messageID).reversed()
     }
 }
@@ -258,8 +259,8 @@ struct ReverseReranker: SearchReranker {
 
     @Test func rerankerRespectsPreserveTop() async throws {
         let c = try await SearchCorpus.make()
-        var initial: [MessageID] = []
-        var refined: [MessageID] = []
+        var initial: [MessageRowID] = []
+        var refined: [MessageRowID] = []
         for try await u in c.f.store.searchUpdates("budget", options: c.f.searchOptions(), reranker: ReverseReranker(), refinement: .preserveTop(1)) {
             switch u {
             case .initial(let r): initial = r.hits.map(\.messageID)

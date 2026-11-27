@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 public struct UndoEntry: Sendable, Hashable, Identifiable {

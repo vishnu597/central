@@ -1,3 +1,4 @@
+import CentralCore
 import CentralSync
 import CentralSyncTesting
 import Foundation

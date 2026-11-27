@@ -1,53 +1,5 @@
+import CentralCore
 import Foundation
-
-public struct EmailAddress: Hashable, Codable, Sendable, CustomStringConvertible {
-    public var address: String
-    public var name: String?
-
-    public init(_ address: String, name: String? = nil) {
-        self.address = address
-        self.name = name
-    }
-
-    public var domain: String? {
-        guard let at = address.lastIndex(of: "@") else { return nil }
-        let domain = address[address.index(after: at)...]
-        return domain.isEmpty ? nil : String(domain)
-    }
-
-    public var description: String {
-        if let name, !name.isEmpty { return "\(name) <\(address)>" }
-        return address
-    }
-}
-
-/// An attachment staged on disk by the composer (copied into the app container so the
-/// outbox never depends on the user's original file still existing).
-public struct OutgoingAttachment: Hashable, Codable, Sendable, Identifiable {
-    public var id: UUID
-    public var filename: String
-    public var mimeType: String
-    public var fileURL: URL
-    public var byteCount: Int64
-
-    public init(id: UUID = UUID(), filename: String, mimeType: String, fileURL: URL, byteCount: Int64) {
-        self.id = id
-        self.filename = filename
-        self.mimeType = mimeType
-        self.fileURL = fileURL
-        self.byteCount = byteCount
-    }
-}
-
-public struct MessageBody: Hashable, Codable, Sendable {
-    public var plainText: String
-    public var html: String?
-
-    public init(plainText: String, html: String? = nil) {
-        self.plainText = plainText
-        self.html = html
-    }
-}
 
 /// Outgoing message state machine.
 ///
@@ -167,15 +119,12 @@ public struct OutgoingMessage: Identifiable, Codable, Sendable, Hashable {
     }
 }
 
-/// What the provider returns once a message is accepted.
-public struct SentMessageReceipt: Hashable, Codable, Sendable {
-    public var remoteMessageID: String
-    public var conversationID: ConversationID?
-    public var sentAt: Date?
-
-    public init(remoteMessageID: String, conversationID: ConversationID? = nil, sentAt: Date? = nil) {
-        self.remoteMessageID = remoteMessageID
-        self.conversationID = conversationID
-        self.sentAt = sentAt
+extension OutgoingMessage {
+    /// The provider-neutral payload for `MailProvider.send`.
+    public var sendRequest: SendRequest {
+        SendRequest(
+            accountID: accountID, messageIDHeader: messageIDHeader, from: from, to: to, cc: cc, bcc: bcc,
+            subject: subject, body: body, attachments: attachments, inReplyTo: inReplyTo,
+            references: references, conversationID: conversationID)
     }
 }

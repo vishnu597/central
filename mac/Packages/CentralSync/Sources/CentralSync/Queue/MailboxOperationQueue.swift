@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 
 public enum MailboxQueueError: Error, Sendable, Hashable {

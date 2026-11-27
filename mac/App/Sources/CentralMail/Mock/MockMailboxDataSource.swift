@@ -8,10 +8,10 @@ import Foundation
 /// idempotent per draft, and failures roll the local store back.
 public actor MockMailboxDataSource: MailboxDataSource {
     // Store
-    private var store: [ConversationID: ConversationSummary] = [:]
-    private var order: [ConversationID] = []
-    private var meta: [ConversationID: Meta] = [:]
-    private var details: [ConversationID: ConversationDetail] = [:]
+    private var store: [ConversationKey: ConversationSummary] = [:]
+    private var order: [ConversationKey] = []
+    private var meta: [ConversationKey: Meta] = [:]
+    private var details: [ConversationKey: ConversationDetail] = [:]
     private var attachmentNames: [AttachmentID: String] = [:]
     private let mailboxTemplate: [Mailbox]
     private var nextID: Int
@@ -24,7 +24,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
     private var snapshots: [OperationID: [ConversationSummary]] = [:]
     private var failed: [OperationID: MailOperation] = [:]
     private var progress: [AccountID: SyncProgress] = [:]
-    private var drafts: [DraftID: Draft] = [:]
+    private var drafts: [DraftID: ComposeDraft] = [:]
     private var outbox: [DraftID: OutboxItem] = [:]
     private var deliveredDrafts: Set<DraftID> = []
     private var backgroundStarted = false
@@ -93,16 +93,23 @@ public actor MockMailboxDataSource: MailboxDataSource {
         }
     }
 
-    public func conversations(in scope: MailboxScope) -> [ConversationSummary] {
+    public func conversations(in scope: MailboxScope, after cursor: ListCursor?, limit: Int) -> ConversationPage {
         ensureBuilt()
         let targets = resolve(scope)
-        return order.compactMap { id in
-            guard let c = store[id] else { return nil }
-            return targets.contains(where: { $0.accountID == c.accountID && belongs(c, to: $0) }) ? c : nil
+        // The mock pages by position in its newest-first order.
+        let start = cursor.map { Int($0.token) } ?? 0
+        var items: [ConversationSummary] = []
+        var index = start
+        while index < order.count, items.count < limit {
+            if let c = store[order[index]], targets.contains(where: { $0.accountID == c.accountID && belongs(c, to: $0) }) {
+                items.append(c)
+            }
+            index += 1
         }
+        return ConversationPage(items: items, next: index < order.count ? ListCursor(date: .distantPast, token: Int64(index)) : nil)
     }
 
-    public func conversation(_ id: ConversationID) throws -> ConversationDetail {
+    public func conversation(_ id: ConversationKey) throws -> ConversationDetail {
         ensureBuilt()
         guard let summary = store[id] else { throw MailDataError.notFound }
         if var cached = details[id], cached.messages.count == summary.messageCount {
@@ -116,7 +123,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
     public func search(_ query: SearchQuery, in scope: MailboxScope?) -> [ConversationSummary] {
         ensureBuilt()
-        let names = Dictionary(mailboxTemplate.map { ("\($0.accountID.raw)/\($0.id)", $0.name) }, uniquingKeysWith: { a, _ in a })
+        let names = Dictionary(mailboxTemplate.map { ("\($0.accountID.rawValue)/\($0.id)", $0.name) }, uniquingKeysWith: { a, _ in a })
         let accountsByID = Dictionary(uniqueKeysWithValues: MockCorpus.accounts.map { ($0.id, $0) })
         let targets = scope.map(resolve)
         let now = Date.now
@@ -128,8 +135,8 @@ public actor MockMailboxDataSource: MailboxDataSource {
             if !query.tokens.contains(where: { $0.key == .in }),
                c.mailboxIDs.contains("SPAM") || c.mailboxIDs.contains("TRASH") || c.mailboxIDs.contains("junkemail") || c.mailboxIDs.contains("deleteditems") { continue }
             var mailboxNames: [String: String] = [:]
-            for mbID in c.mailboxIDs { mailboxNames[mbID] = names["\(c.accountID.raw)/\(mbID)"] }
-            let context = SearchContext(accountEmail: account.email, accountName: account.displayName,
+            for mbID in c.mailboxIDs { mailboxNames[mbID] = names["\(c.accountID.rawValue)/\(mbID)"] }
+            let context = SearchContext(accountEmail: account.emailAddress, accountName: account.displayName,
                                         mailboxNames: mailboxNames, recipients: m.recipients, haystack: m.haystack)
             if query.matches(c, context: context, now: now) { results.append(c) }
         }
@@ -157,7 +164,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
         enqueue(op)
     }
 
-    public func saveDraft(_ draft: Draft) async throws -> Date {
+    public func saveDraft(_ draft: ComposeDraft) async throws -> Date {
         drafts[draft.id] = draft
         try await Task.sleep(for: .milliseconds(120))
         return .now
@@ -165,7 +172,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
     public func discardDraft(_ id: DraftID) { drafts[id] = nil }
 
-    public func send(_ draft: Draft) {
+    public func send(_ draft: ComposeDraft) {
         guard !deliveredDrafts.contains(draft.id) else { return } // idempotent
         drafts[draft.id] = draft
         if !online {
@@ -225,9 +232,9 @@ public actor MockMailboxDataSource: MailboxDataSource {
     /// Push a new conversation into the work inbox, as if it just arrived.
     public func deliverNewMail(now: Date = .now) {
         ensureBuilt()
-        let id = ConversationID(nextID)
+        let id = ConversationKey.mock(nextID, AccountID("work"))
         nextID += 1
-        var rng = SplitMix64(seed: UInt64(id.raw))
+        var rng = SplitMix64(seed: UInt64(id.mockNumber))
         let sender = rng.pick(MockCorpus.colleagues)
         let subject = rng.pick([
             "Quick check on tomorrow", "Re: Q3 budget — final numbers before Friday", "Copy deck for review",
@@ -247,7 +254,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
     // MARK: - Internals
 
-    private func key(_ mb: Mailbox) -> String { "\(mb.accountID.raw)/\(mb.id)" }
+    private func key(_ mb: Mailbox) -> String { "\(mb.accountID.rawValue)/\(mb.id)" }
 
     private func resolve(_ scope: MailboxScope) -> [Mailbox] {
         switch scope {
@@ -269,7 +276,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
         }
     }
 
-    private func provider(_ account: AccountID) -> Provider {
+    private func provider(_ account: AccountID) -> ProviderKind {
         MockCorpus.accounts.first { $0.id == account }?.provider ?? .gmail
     }
 
@@ -350,11 +357,11 @@ public actor MockMailboxDataSource: MailboxDataSource {
         continuation.yield(.mailboxesChanged)
     }
 
-    private func recordSent(_ draft: Draft) {
+    private func recordSent(_ draft: ComposeDraft) {
         let gmail = provider(draft.fromAccountID) == .gmail
         let sentBox = gmail ? "SENT" : "sentitems"
         let snippet = String(draft.body.prefix(140)).replacingOccurrences(of: "\n", with: " ")
-        let replyTarget: ConversationID? = switch draft.mode {
+        let replyTarget: ConversationKey? = switch draft.mode {
         case .reply(let cid), .replyAll(let cid): cid
         case .new, .forward: nil
         }
@@ -367,7 +374,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
             store[cid] = c
             order.removeAll { $0 == cid }
             order.insert(cid, at: 0)
-            details[cid]?.messages.append(Message(
+            details[cid]?.messages.append(MessageDetail(
                 id: MessageID("\(cid)-sent-\(draft.id.raw.uuidString.prefix(6))"), from: MockCorpus.userAddress(draft.fromAccountID),
                 to: draft.to.map { Person(name: "", email: $0) }, cc: draft.cc.map { Person(name: "", email: $0) }, date: .now,
                 html: draft.body.split(separator: "\n", omittingEmptySubsequences: false).map { "<p>\(MockBodies.escape(String($0)))</p>" }.joined(),
@@ -376,7 +383,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
             return
         }
         do {
-            let id = ConversationID(nextID)
+            let id = ConversationKey.mock(nextID, draft.fromAccountID)
             nextID += 1
             let c = ConversationSummary(id: id, accountID: draft.fromAccountID, subject: draft.subject.isEmpty ? "(No subject)" : draft.subject,
                                         snippet: snippet, participants: [MockCorpus.userAddress(draft.fromAccountID)] + draft.to.map { Person(name: "", email: $0) },
@@ -425,9 +432,9 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
     // MARK: - Corpus
 
-    private static func build(count: Int, now: Date) -> (store: [ConversationID: ConversationSummary], order: [ConversationID], meta: [ConversationID: Meta]) {
-        var store: [ConversationID: ConversationSummary] = [:]
-        var meta: [ConversationID: Meta] = [:]
+    private static func build(count: Int, now: Date) -> (store: [ConversationKey: ConversationSummary], order: [ConversationKey], meta: [ConversationKey: Meta]) {
+        var store: [ConversationKey: ConversationSummary] = [:]
+        var meta: [ConversationKey: Meta] = [:]
         store.reserveCapacity(count)
         meta.reserveCapacity(count)
         var rng = SplitMix64(seed: 0xC3_47_2A1)
@@ -455,7 +462,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
         // Curated head.
         for (i, seed) in MockCorpus.curated.enumerated() {
-            let id = ConversationID(i + 1)
+            let id = ConversationKey.mock(i + 1, AccountID(seed.account))
             let user = MockCorpus.userAddress(AccountID(seed.account))
             var participants = [seed.from]
             if seed.messages > 1 { participants.append(user) }
@@ -476,10 +483,10 @@ public actor MockMailboxDataSource: MailboxDataSource {
         let start = MockCorpus.curated.count + 1
         if count >= start {
             for raw in start...count {
-                let id = ConversationID(raw)
                 let i = raw - start
                 let roll = Double.random(in: 0..<1, using: &rng)
                 let account = roll < 0.5 ? "work" : (roll < 0.8 ? "harbor" : "home")
+                let id = ConversationKey.mock(raw, AccountID(account))
                 let kindRoll = Double.random(in: 0..<1, using: &rng)
                 let kind: MockCorpus.Kind = kindRoll < 0.68 ? .personal : (kindRoll < 0.8 ? .newsletter : (kindRoll < 0.92 ? .receipt : .notification))
                 let sender: Person
@@ -527,11 +534,11 @@ public actor MockMailboxDataSource: MailboxDataSource {
     }
 
     private func makeDetail(_ summary: ConversationSummary) -> ConversationDetail {
-        var rng = SplitMix64(seed: UInt64(summary.id.raw) &* 7919)
+        var rng = SplitMix64(seed: UInt64(summary.id.mockNumber) &* 7919)
         let m = meta[summary.id] ?? Meta(kind: .personal, recipients: [], attachments: [], haystack: "")
         let user = MockCorpus.userAddress(summary.accountID)
         let sender = summary.sender
-        var messages: [Message] = []
+        var messages: [MessageDetail] = []
         let count = max(1, summary.messageCount)
         for index in 0..<count {
             let isLast = index == count - 1
@@ -540,13 +547,13 @@ public actor MockMailboxDataSource: MailboxDataSource {
             let from = fromUser ? user : (index % 3 == 2 && summary.participants.count > 2 ? summary.participants[2] : sender)
             let to = fromUser ? [sender] : [user]
             let date = summary.date.addingTimeInterval(-Double(count - 1 - index) * Double.random(in: 1800...14_000, using: &rng))
-            var attachments: [Attachment] = []
+            var attachments: [AttachmentSummary] = []
             if isLast {
                 for (ai, name) in m.attachments.enumerated() {
                     let (size, mime) = MockCorpus.attachmentInfo(name)
                     let aid = AttachmentID("\(summary.id)-\(ai)")
                     attachmentNames[aid] = name
-                    attachments.append(Attachment(id: aid, filename: name, byteCount: size, mimeType: mime))
+                    attachments.append(AttachmentSummary(id: aid, filename: name, byteCount: size, mimeType: mime))
                 }
             }
             let html: String
@@ -555,16 +562,16 @@ public actor MockMailboxDataSource: MailboxDataSource {
             var designed = false
             switch m.kind {
             case .newsletter:
-                html = MockBodies.newsletter(id: summary.id.raw, title: summary.subject, dek: summary.snippet, sender: sender)
+                html = MockBodies.newsletter(id: summary.id.mockNumber, title: summary.subject, dek: summary.snippet, sender: sender)
                 preview = summary.snippet; remote = true; designed = true
             case .receipt:
-                html = MockBodies.receipt(id: summary.id.raw, vendor: sender, lines: [("Item", "$8.20"), ("Item", "$3.20"), ("Tax", "$0.00")], total: "$11.40")
+                html = MockBodies.receipt(id: summary.id.mockNumber, vendor: sender, lines: [("Item", "$8.20"), ("Item", "$3.20"), ("Tax", "$0.00")], total: "$11.40")
                 preview = summary.snippet; remote = true; designed = true
             case .invite:
                 html = MockBodies.invite(title: "Design sync", when: "Tuesday, December 2 · 10:00 – 10:45", organizer: sender, agenda: summary.snippet)
                 preview = summary.snippet
             case .notification:
-                html = MockBodies.notification(text: summary.snippet, link: "https://example.com/n/\(summary.id.raw)")
+                html = MockBodies.notification(text: summary.snippet, link: "https://example.com/n/\(summary.id.mockNumber)")
                 preview = summary.snippet
             case .personal:
                 let opening = isLast ? summary.snippet : rng.pick(MockCorpus.snippetPool)
@@ -573,7 +580,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
                                            signoff: "— \(from.firstName)")
                 preview = opening
             }
-            messages.append(Message(id: MessageID("\(summary.id)-\(index)"), from: from, to: to,
+            messages.append(MessageDetail(id: MessageID("\(summary.id)-\(index)"), from: from, to: to,
                                     cc: index == 0 && summary.participants.count > 2 ? [summary.participants[2]] : [],
                                     date: date, html: html, preview: preview, attachments: attachments,
                                     hasRemoteContent: remote, isDesigned: designed, isFromUser: fromUser))

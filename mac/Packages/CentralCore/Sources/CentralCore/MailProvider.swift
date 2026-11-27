@@ -1,0 +1,48 @@
+import Foundation
+
+/// The one integration boundary every mail service implements (CentralGmail,
+/// CentralOutlook). Everything above it — store, operation queue, outbox, UI — is
+/// provider-neutral.
+///
+/// Implementations are value types or actors; every call may hit the network. Throw
+/// `MailProviderError` (or let `MailProviderError.classify(_:)` map the error) so callers
+/// can pick a recovery.
+public protocol MailProvider: Sendable {
+    var kind: ProviderKind { get }
+    var accountID: AccountID { get }
+
+    /// The signed-in user's address, used to create the local `Account`.
+    func accountProfile() async throws -> ProviderAccountProfile
+
+    /// Labels (Gmail) or folders (Outlook), system ones included.
+    func folders() async throws -> [RemoteFolder]
+
+    /// Progressive sync. With no cursors: snapshot the newest inbox page first (`.initial`),
+    /// then backfill older history (`.backfill`), then catch up (`.incremental`). With
+    /// saved cursors: resume or catch up from them. Each event must be durably applied
+    /// before `receive` returns.
+    func sync(from cursors: [SyncCursor], receive: @Sendable (ProviderSyncEvent) async throws -> Void) async throws
+
+    /// Full message (body included), for messages synced metadata-only.
+    func message(providerMessageID: String) async throws -> RemoteMessage
+
+    /// Apply a mailbox mutation to whole conversations (all in this account).
+    func apply(_ action: MailboxAction, to conversations: [ConversationID]) async throws
+
+    /// Send. `request.messageIDHeader` is the idempotency key.
+    func send(_ request: SendRequest) async throws -> SentMessageReceipt
+
+    /// Look up an already-sent message by Message-ID header, to make sends idempotent after
+    /// crashes and ambiguous failures. `nil` is not proof that it was not sent.
+    func findSentMessage(messageIDHeader: String) async throws -> SentMessageReceipt?
+
+    /// Attachment bytes.
+    func attachment(providerMessageID: String, providerAttachmentID: String) async throws -> Data
+}
+
+/// Supplies OAuth access tokens. Implemented by CentralAuth's `OAuthClient`.
+/// A rejected token is passed back so concurrent HTTP 401s share a single refresh.
+public protocol AccessTokenProvider: Sendable {
+    func accessToken(for accountID: AccountID) async throws -> String
+    func refreshAccessToken(for accountID: AccountID, rejectedToken: String) async throws -> String
+}

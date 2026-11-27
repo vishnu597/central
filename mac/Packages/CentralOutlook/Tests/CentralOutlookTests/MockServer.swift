@@ -2,13 +2,18 @@ import Foundation
 import Testing
 @testable import CentralOutlook
 
-actor TokenStub: AccessTokenProviding {
+actor TokenStub: AccessTokenProvider {
+    /// `false` for a plain token read, `true` for a refresh after a rejected token.
     var refreshes: [Bool] = []
     var failRefresh = false
-    func accessToken(forceRefresh: Bool) throws -> String {
-        refreshes.append(forceRefresh)
-        if failRefresh && forceRefresh { throw ReauthenticationRequired() }
-        return forceRefresh ? "refreshed-token" : "access-token"
+    func accessToken(for accountID: AccountID) throws -> String {
+        refreshes.append(false)
+        return "access-token"
+    }
+    func refreshAccessToken(for accountID: AccountID, rejectedToken: String) throws -> String {
+        refreshes.append(true)
+        if failRefresh { throw OAuthError.reauthenticationRequired(accountID: accountID, reason: .revokedOrExpired) }
+        return "refreshed-token"
     }
 }
 
@@ -81,13 +86,13 @@ struct Harness: Sendable {
     let scenario: MockScenario
     let tokens: TokenStub
     let session: URLSession
-    static func make(_ steps: [MockStep], retry: RetryPolicy = .init(maximumRetries: 0)) async throws -> Self {
+    static func make(_ steps: [MockStep], retry: GraphRetryPolicy = .init(maximumRetries: 0)) async throws -> Self {
         let id = UUID().uuidString; let scenario = MockScenario(steps); let tokens = TokenStub()
         await MockRegistry.shared.register(id, scenario: scenario)
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [MockURLProtocol.self]
         config.httpAdditionalHeaders = ["X-Test-ID": id]; config.urlCache = nil
         let session = URLSession(configuration: config)
-        return try Self(provider: GraphMailProvider(tokens: tokens, session: session, retry: retry), scenario: scenario, tokens: tokens, session: session)
+        return try Self(provider: GraphMailProvider(accountID: "outlook-test", tokens: tokens, session: session, retry: retry), scenario: scenario, tokens: tokens, session: session)
     }
     func done() async { #expect(await scenario.remaining == 0); session.invalidateAndCancel() }
 }

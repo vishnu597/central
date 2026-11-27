@@ -1,3 +1,4 @@
+import CentralCore
 import GRDB
 
 /// Versioned schema. Never edit a shipped migration; append a new one.

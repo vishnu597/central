@@ -2,6 +2,25 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- OAuth public-client IDs (PKCE, no secrets). Leave empty in source control; set per
+	     build or with `defaults write studio.central.mac <key> <value>`. See mac/README.md. -->
+	<key>CentralGoogleClientID</key>
+	<string></string>
+	<key>CentralMicrosoftClientID</key>
+	<string></string>
+	<key>CentralMicrosoftTenant</key>
+	<string>common</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Microsoft sign-in redirect</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>msauth.studio.central.mac</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>

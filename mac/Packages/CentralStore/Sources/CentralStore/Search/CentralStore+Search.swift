@@ -1,3 +1,4 @@
+import CentralCore
 import Foundation
 import GRDB
 
@@ -39,15 +40,15 @@ public struct SearchOptions: Sendable {
 public struct SearchHit: Sendable, Hashable, Identifiable {
     public enum Source: String, Sendable, Hashable { case keyword, filter, semantic }
 
-    public var messageID: MessageID
-    public var conversationID: ConversationID
+    public var messageID: MessageRowID
+    public var conversationID: ConversationRowID
     public var accountID: AccountID
     public var date: Date
     /// Higher is better. Comparable only within one result set.
     public var score: Double
     public var source: Source
 
-    public var id: MessageID { messageID }
+    public var id: MessageRowID { messageID }
 }
 
 /// How a result set was ordered.
@@ -68,9 +69,9 @@ public struct ConversationSearchHit: Sendable, Hashable, Identifiable {
     public var conversation: Conversation
     /// Matching messages in this conversation (unordered). Under `.recency` ranking this lists
     /// only matches among the newest candidates scanned, so it may be incomplete for long threads.
-    public var matchedMessageIDs: [MessageID]
+    public var matchedMessageIDs: [MessageRowID]
     public var score: Double
-    public var id: ConversationID { conversation.id! }
+    public var id: ConversationRowID { conversation.id! }
 }
 
 extension CentralStore {
@@ -154,8 +155,8 @@ extension CentralStore {
                 let allowedByID = Dictionary(allowed.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
                 // Reciprocal rank fusion of keyword and semantic rankings.
                 let k = 60.0
-                var fused: [MessageID: Double] = [:]
-                var hitByID: [MessageID: SearchHit] = [:]
+                var fused: [MessageRowID: Double] = [:]
+                var hitByID: [MessageRowID: SearchHit] = [:]
                 for (rank, hit) in merged.enumerated() {
                     fused[hit.messageID, default: 0] += 1 / (k + Double(rank + 1))
                     hitByID[hit.messageID] = hit
@@ -197,9 +198,9 @@ extension CentralStore {
         return SearchResults(query: query, hits: Array(merged.prefix(options.limit)), ranking: initial.ranking)
     }
 
-    static func apply(order: [MessageID], to hits: [SearchHit]) -> [SearchHit] {
+    static func apply(order: [MessageRowID], to hits: [SearchHit]) -> [SearchHit] {
         let byID = Dictionary(hits.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
-        var seen = Set<MessageID>()
+        var seen = Set<MessageRowID>()
         var result: [SearchHit] = []
         for id in order where !seen.contains(id) {
             if let hit = byID[id] { result.append(hit); seen.insert(id) }
@@ -228,7 +229,7 @@ struct SearchExecutor {
         }
     }
 
-    func plan(_ node: SearchNode?, restrictTo ids: [MessageID]?) throws -> Plan {
+    func plan(_ node: SearchNode?, restrictTo ids: [MessageRowID]?) throws -> Plan {
         let compiler = SearchCompiler(db: db, now: options.now, calendar: options.calendar,
                                       includeTrashAndSpam: options.includeTrashAndSpam)
         var out = try compiler.compile(node)
@@ -274,7 +275,7 @@ struct SearchExecutor {
         return n > threshold
     }
 
-    func messageHits(_ node: SearchNode?, restrictTo ids: [MessageID]?, limit: Int) throws -> [SearchHit] {
+    func messageHits(_ node: SearchNode?, restrictTo ids: [MessageRowID]?, limit: Int) throws -> [SearchHit] {
         if let ids, ids.isEmpty { return [] }
         return try messageHits(plan(node, restrictTo: ids), limit: limit)
     }
@@ -295,7 +296,7 @@ struct SearchExecutor {
 
     func conversationHits(_ node: SearchNode?, limit: Int) throws -> [ConversationSearchHit] {
         let plan = try plan(node, restrictTo: nil)
-        let rows: [(cid: ConversationID, score: Double, ids: [MessageID])]
+        let rows: [(cid: ConversationRowID, score: Double, ids: [MessageRowID])]
         switch plan.ranking {
         case .relevance:
             // bm25() can't be used inside an aggregate, so rank per message in a
@@ -310,16 +311,16 @@ struct SearchExecutor {
                 """
             rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(plan.arguments + [limit])).map { row in
                 (row["cid"], -(row["r"] as Double),
-                 (row["ids"] as String? ?? "").split(separator: ",").compactMap { MessageID($0) })
+                 (row["ids"] as String? ?? "").split(separator: ",").compactMap { MessageRowID($0) })
             }
         case .recency:
             // Newest matching message per conversation, without aggregating the whole match
             // set: over-fetch message hits in date order and dedupe, growing until satisfied.
             var fetch = limit * 4
-            var ordered: [(cid: ConversationID, score: Double, ids: [MessageID])] = []
+            var ordered: [(cid: ConversationRowID, score: Double, ids: [MessageRowID])] = []
             while true {
                 let hits = try messageHits(plan, limit: fetch)
-                var index: [ConversationID: Int] = [:]
+                var index: [ConversationRowID: Int] = [:]
                 ordered = []
                 for hit in hits {
                     if let i = index[hit.conversationID] {
