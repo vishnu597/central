@@ -1,16 +1,8 @@
+@_exported import CentralAuth
+@_exported import CentralCore
 import Foundation
 
-/// Implement with CentralAuth. Implementations serialize refreshes and never expose refresh tokens here.
-public protocol AccessTokenProviding: Sendable {
-    func accessToken(forceRefresh: Bool) async throws -> String
-}
-
-public struct ReauthenticationRequired: Error, Sendable, Equatable {
-    public let reason: String
-    public init(reason: String = "Interactive Microsoft sign-in is required") { self.reason = reason }
-}
-
-public struct MailProfile: Codable, Sendable, Equatable, Identifiable {
+public struct GraphProfile: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let displayName: String?
     public let mail: String?
@@ -22,7 +14,7 @@ public enum WellKnownFolder: String, Codable, Sendable, CaseIterable {
     case msgfolderroot, recoverableitemsdeletions, clutter, conflicts, localfailures, serverfailures, syncissues
 }
 
-public struct MailFolder: Codable, Sendable, Equatable, Identifiable {
+public struct GraphFolder: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let displayName: String?
     public let parentFolderId: String?
@@ -32,25 +24,19 @@ public struct MailFolder: Codable, Sendable, Equatable, Identifiable {
     public let isHidden: Bool?
 }
 
-public struct MailCategory: Codable, Sendable, Equatable, Identifiable {
+public struct GraphCategory: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let displayName: String
     public let color: String?
 }
 
-public struct MailAddress: Codable, Sendable, Equatable {
-    public var name: String?
-    public var address: String
-    public init(address: String, name: String? = nil) { self.address = address; self.name = name }
-}
-
-public struct MailRecipient: Codable, Sendable, Equatable {
-    public var emailAddress: MailAddress
+public struct GraphRecipient: Codable, Sendable, Equatable {
+    public var emailAddress: EmailAddress
     public init(_ address: String, name: String? = nil) { emailAddress = .init(address: address, name: name) }
 }
 
 public enum BodyFormat: String, Codable, Sendable { case html, text }
-public struct MailBody: Codable, Sendable, Equatable {
+public struct GraphBody: Codable, Sendable, Equatable {
     public var contentType: BodyFormat
     public var content: String
     public init(_ content: String, format: BodyFormat = .html) { self.content = content; contentType = format }
@@ -65,30 +51,25 @@ public struct MailBody: Codable, Sendable, Equatable {
 }
 
 public enum FlagStatus: String, Codable, Sendable { case notFlagged, complete, flagged }
-public struct MailFlag: Codable, Sendable, Equatable {
+public struct GraphFlag: Codable, Sendable, Equatable {
     public var flagStatus: FlagStatus
     public init(_ status: FlagStatus) { flagStatus = status }
-}
-public struct MailHeader: Codable, Sendable, Equatable {
-    public var name: String
-    public var value: String
-    public init(name: String, value: String) { self.name = name; self.value = value }
 }
 
 /// Optional fields are deliberately preserved: delta responses can be partial patches.
 /// Merge non-nil fields into cached rows rather than treating omitted fields as empty values.
-public struct MailMessage: Codable, Sendable, Equatable, Identifiable {
+public struct GraphMessage: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public var conversationId: String?
     public var parentFolderId: String?
     public var subject: String?
     public var bodyPreview: String?
-    public var from: MailRecipient?
-    public var sender: MailRecipient?
-    public var toRecipients: [MailRecipient]?
-    public var ccRecipients: [MailRecipient]?
-    public var bccRecipients: [MailRecipient]?
-    public var replyTo: [MailRecipient]?
+    public var from: GraphRecipient?
+    public var sender: GraphRecipient?
+    public var toRecipients: [GraphRecipient]?
+    public var ccRecipients: [GraphRecipient]?
+    public var bccRecipients: [GraphRecipient]?
+    public var replyTo: [GraphRecipient]?
     public var receivedDateTime: Date?
     public var sentDateTime: Date?
     public var lastModifiedDateTime: Date?
@@ -96,11 +77,11 @@ public struct MailMessage: Codable, Sendable, Equatable, Identifiable {
     public var isDraft: Bool?
     public var hasAttachments: Bool?
     public var categories: [String]?
-    public var flag: MailFlag?
-    public var body: MailBody?
-    public var uniqueBody: MailBody?
+    public var flag: GraphFlag?
+    public var body: GraphBody?
+    public var uniqueBody: GraphBody?
     public var internetMessageId: String?
-    public var internetMessageHeaders: [MailHeader]?
+    public var internetMessageHeaders: [MessageHeader]?
     public var changeKey: String?
 
     public init(id: String, conversationId: String? = nil, subject: String? = nil) {
@@ -108,11 +89,11 @@ public struct MailMessage: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct MailConversation: Sendable, Equatable, Identifiable {
+public struct GraphConversation: Sendable, Equatable, Identifiable {
     public let id: String
-    public let messages: [MailMessage]
+    public let messages: [GraphMessage]
     /// Group only the loaded slice; a Graph conversation may span folders and unloaded history.
-    public static func group(_ messages: [MailMessage]) -> [MailConversation] {
+    public static func group(_ messages: [GraphMessage]) -> [GraphConversation] {
         Dictionary(grouping: messages, by: { $0.conversationId ?? $0.id }).map { key, values in
             Self(id: key, messages: values.sorted { ($0.receivedDateTime ?? .distantPast) < ($1.receivedDateTime ?? .distantPast) })
         }.sorted {
@@ -123,21 +104,21 @@ public struct MailConversation: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct MailPage<Element: Codable & Sendable>: Codable, Sendable {
+public struct GraphPage<Element: Codable & Sendable>: Codable, Sendable {
     public let value: [Element]
     public let nextLink: URL?
     public let deltaLink: URL?
     enum CodingKeys: String, CodingKey { case value; case nextLink = "@odata.nextLink"; case deltaLink = "@odata.deltaLink" }
 }
 
-public struct MessageChange: Codable, Sendable, Equatable {
-    public let message: MailMessage
+public struct GraphMessageChange: Codable, Sendable, Equatable {
+    public let message: GraphMessage
     public let removed: Removal?
     public struct Removal: Codable, Sendable, Equatable { public let reason: String? }
     public var id: String { message.id }
     enum CodingKeys: String, CodingKey { case removed = "@removed" }
     public init(from decoder: any Decoder) throws {
-        message = try MailMessage(from: decoder)
+        message = try GraphMessage(from: decoder)
         removed = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Removal.self, forKey: .removed)
     }
     public func encode(to encoder: any Encoder) throws {
@@ -149,12 +130,12 @@ public struct MessageChange: Codable, Sendable, Equatable {
 
 public struct DraftContent: Codable, Sendable, Equatable {
     public var subject: String?
-    public var body: MailBody?
-    public var toRecipients: [MailRecipient]?
-    public var ccRecipients: [MailRecipient]?
-    public var bccRecipients: [MailRecipient]?
-    public init(subject: String? = nil, body: MailBody? = nil, to: [MailRecipient]? = nil,
-                cc: [MailRecipient]? = nil, bcc: [MailRecipient]? = nil) {
+    public var body: GraphBody?
+    public var toRecipients: [GraphRecipient]?
+    public var ccRecipients: [GraphRecipient]?
+    public var bccRecipients: [GraphRecipient]?
+    public init(subject: String? = nil, body: GraphBody? = nil, to: [GraphRecipient]? = nil,
+                cc: [GraphRecipient]? = nil, bcc: [GraphRecipient]? = nil) {
         self.subject = subject; self.body = body; toRecipients = to; ccRecipients = cc; bccRecipients = bcc
     }
 }
@@ -167,14 +148,14 @@ public enum MessageMutation: Sendable, Equatable {
 }
 
 /// Provider-neutral integration boundary; folder/account persistence and optimistic queues belong to the host.
-public protocol MailProvider: Sendable {
-    func profile() async throws -> MailProfile
-    func folders(recursive: Bool) async throws -> [MailFolder]
-    func messages(folderID: String, pageSize: Int, continuation: URL?) async throws -> MailPage<MailMessage>
-    func message(id: String, format: BodyFormat) async throws -> MailMessage
-    func mutate(messageID: String, mutation: MessageMutation) async throws -> MailMessage?
-    func sync(folderID: String, checkpoint: SyncCheckpoint?, onEvent: @Sendable (SyncEvent) async throws -> Void) async throws
-    func createDraft(_ content: DraftContent, correlationID: String) async throws -> MailMessage
+public protocol GraphMailAPI: Sendable {
+    func profile() async throws -> GraphProfile
+    func folders(recursive: Bool) async throws -> [GraphFolder]
+    func messages(folderID: String, pageSize: Int, continuation: URL?) async throws -> GraphPage<GraphMessage>
+    func message(id: String, format: BodyFormat) async throws -> GraphMessage
+    func mutate(messageID: String, mutation: MessageMutation) async throws -> GraphMessage?
+    func sync(folderID: String, checkpoint: GraphSyncCheckpoint?, onEvent: @Sendable (GraphSyncEvent) async throws -> Void) async throws
+    func createDraft(_ content: DraftContent, correlationID: String) async throws -> GraphMessage
     func send(operationID: String, ledger: any SendLedger) async throws -> SendOutcome
 }
 

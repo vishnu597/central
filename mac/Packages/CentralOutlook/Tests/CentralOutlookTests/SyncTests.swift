@@ -12,7 +12,7 @@ struct SyncTests {
             .fixture("delta-final") { #expect(query($0, "$skiptoken") == "page2"); #expect(query($0, "$select") == nil) },
             .fixture("delta-incremental") { #expect(query($0, "$deltatoken") == "checkpoint") }
         ])
-        let events = Recorder<SyncEvent>()
+        let events = Recorder<GraphSyncEvent>()
         try await h.provider.sync { await events.add($0) }
         let initial = await events.values
         #expect(initial.count == 3)
@@ -22,7 +22,7 @@ struct SyncTests {
         #expect(first.phase == .initial && !first.isComplete && first.checkpoint.nextLink != nil)
         #expect(final.isComplete && final.checkpoint.deltaLink != nil && final.processedCount == 3)
         #expect(final.removedIDs == ["removed"])
-        let incremental = Recorder<SyncEvent>()
+        let incremental = Recorder<GraphSyncEvent>()
         try await h.provider.sync(folderID: "inbox", checkpoint: final.checkpoint) { await incremental.add($0) }
         let update = await incremental.values
         guard case .page(let patch) = try #require(update.first) else { Issue.record("Missing incremental page"); return }
@@ -37,8 +37,8 @@ struct SyncTests {
             .init(##"{"error":{"code":"syncStateNotFound"}}"##, status: status),
             .fixture("delta-page1") { #expect(query($0, "$deltatoken") == nil) }, .fixture("delta-final")
         ])
-        let checkpoint = SyncCheckpoint(folderID: "inbox", deltaLink: URL(string: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=expired")!)
-        let events = Recorder<SyncEvent>()
+        let checkpoint = GraphSyncCheckpoint(folderID: "inbox", deltaLink: URL(string: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=expired")!)
+        let events = Recorder<GraphSyncEvent>()
         try await h.provider.sync(folderID: "inbox", checkpoint: checkpoint) { await events.add($0) }
         let result = await events.values
         guard case .beginFullResync = result.first else { Issue.record("Missing full resync signal"); return }
@@ -50,14 +50,14 @@ struct SyncTests {
         let h = try await Harness.make([.fixture("delta-page1"), .fixture("delta-final") {
             #expect(query($0, "$skiptoken") == "page2")
         }])
-        let saved = Recorder<SyncCheckpoint>()
+        let saved = Recorder<GraphSyncCheckpoint>()
         await #expect(throws: CancellationError.self) {
             try await h.provider.sync { event in
                 if case .page(let page) = event { await saved.add(page.checkpoint); throw CancellationError() }
             }
         }
         let checkpoint = try #require(await saved.values.first)
-        let events = Recorder<SyncEvent>()
+        let events = Recorder<GraphSyncEvent>()
         try await h.provider.sync(folderID: "inbox", checkpoint: checkpoint) { await events.add($0) }
         #expect(await events.values.count == 1)
         guard case .page(let page) = await events.values.first else { Issue.record("Missing resumed page"); return }
@@ -74,7 +74,7 @@ struct SyncTests {
     }
     @Test func folderCheckpointCannotCrossAccountsOrFolders() async throws {
         let h = try await Harness.make([])
-        let checkpoint = SyncCheckpoint(folderID: "archive", deltaLink: URL(string: "https://graph.microsoft.com/v1.0/me/mailFolders/archive/messages/delta?$deltatoken=x")!)
+        let checkpoint = GraphSyncCheckpoint(folderID: "archive", deltaLink: URL(string: "https://graph.microsoft.com/v1.0/me/mailFolders/archive/messages/delta?$deltatoken=x")!)
         await #expect(throws: OutlookError.self) { try await h.provider.sync(folderID: "inbox", checkpoint: checkpoint) { _ in } }
         await h.done()
     }

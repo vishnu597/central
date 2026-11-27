@@ -16,8 +16,8 @@ struct TransportTests {
     }
     @Test func retryAfterHTTPDateAndRetryLimit() async throws {
         let date = Date(timeIntervalSince1970: 0)
-        #expect(RetryPolicy.retryAfter("Thu, 01 Jan 1970 00:00:12 GMT", now: date) == 12)
-        #expect(RetryPolicy.retryAfter("invalid", now: date) == nil)
+        #expect(GraphRetryPolicy.retryAfter("Thu, 01 Jan 1970 00:00:12 GMT", now: date) == 12)
+        #expect(GraphRetryPolicy.retryAfter("invalid", now: date) == nil)
         let h = try await Harness.make([.init("{}", status: 429), .init("{}", status: 429)],
                                       retry: .init(maximumRetries: 1, sleep: { _ in }))
         await #expect(throws: GraphHTTPError.self) { try await h.provider.profile() }
@@ -37,7 +37,7 @@ struct TransportTests {
         _ = try await h.provider.profile()
         #expect(await h.tokens.refreshes == [false, true]); await h.done()
         let rejected = try await Harness.make([.init("{}", status: 401), .init("{}", status: 401)])
-        await #expect(throws: ReauthenticationRequired.self) { try await rejected.provider.profile() }
+        await #expect(throws: OAuthError.self) { try await rejected.provider.profile() }
         await rejected.done()
     }
     @Test func continuationCannotLeakBearerToken() async throws {

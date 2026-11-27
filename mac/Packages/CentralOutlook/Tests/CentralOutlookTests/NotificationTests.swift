@@ -5,21 +5,21 @@ import Testing
 private let subscriptionJSON = #"{"id":"sub","expirationDateTime":"2099-01-01T00:00:00Z","resource":"me/messages","clientState":"client-state-secret"}"#
 private let emptyDelta = #"{"value":[],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=done"}"#
 
-actor SyncStoreSpy: FolderSyncStore {
-    var current: SyncCheckpoint?
-    var events: [SyncEvent] = []
-    func checkpoint(folderID: String) -> SyncCheckpoint? { current }
-    func apply(_ event: SyncEvent) {
+actor SyncStoreSpy: GraphFolderSyncStore {
+    var current: GraphSyncCheckpoint?
+    var events: [GraphSyncEvent] = []
+    func checkpoint(folderID: String) -> GraphSyncCheckpoint? { current }
+    func apply(_ event: GraphSyncEvent) {
         events.append(event)
         if case .page(let page) = event { current = page.checkpoint }
     }
 }
 actor SubscriptionStoreSpy: SubscriptionStore {
-    var current: MailSubscription?
+    var current: GraphSubscription?
     var saves = 0
-    init(_ current: MailSubscription? = nil) { self.current = current }
-    func load() -> MailSubscription? { current }
-    func save(_ subscription: MailSubscription?) { current = subscription; saves += 1 }
+    init(_ current: GraphSubscription? = nil) { self.current = current }
+    func load() -> GraphSubscription? { current }
+    func save(_ subscription: GraphSubscription?) { current = subscription; saves += 1 }
 }
 actor PollClock {
     var calls = 0
