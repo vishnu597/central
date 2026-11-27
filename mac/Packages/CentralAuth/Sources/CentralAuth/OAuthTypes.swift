@@ -1,0 +1,120 @@
+import Foundation
+import CryptoKit
+import Security
+
+public struct OAuthConfiguration: Sendable {
+    public var clientID: String
+    public var authorizationEndpoint: URL
+    public var tokenEndpoint: URL
+    public var revocationEndpoint: URL?
+    public var redirectURI: URL
+    public var scopes: [String]
+    public var additionalAuthorizationParameters: [String: String]
+
+    public init(clientID: String, authorizationEndpoint: URL, tokenEndpoint: URL,
+                revocationEndpoint: URL? = nil, redirectURI: URL, scopes: [String],
+                additionalAuthorizationParameters: [String: String] = [:]) {
+        self.clientID = clientID
+        self.authorizationEndpoint = authorizationEndpoint
+        self.tokenEndpoint = tokenEndpoint
+        self.revocationEndpoint = revocationEndpoint
+        self.redirectURI = redirectURI
+        self.scopes = scopes
+        self.additionalAuthorizationParameters = additionalAuthorizationParameters
+    }
+
+    public static func google(clientID: String, redirectURI: URL, scopes: [String]) -> Self {
+        .init(clientID: clientID,
+              authorizationEndpoint: URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!,
+              tokenEndpoint: URL(string: "https://oauth2.googleapis.com/token")!,
+              revocationEndpoint: URL(string: "https://oauth2.googleapis.com/revoke")!,
+              redirectURI: redirectURI, scopes: scopes,
+              additionalAuthorizationParameters: ["access_type": "offline", "prompt": "consent"])
+    }
+}
+
+public enum ReauthenticationReason: String, Sendable, Codable {
+    case missingCredential, missingRefreshToken, revokedOrExpired, rejectedByProvider
+}
+
+public enum OAuthError: Error, Sendable, Equatable {
+    case invalidConfiguration(String)
+    case invalidCallback
+    case stateMismatch
+    case authorizationDenied(String)
+    case browserUnavailable
+    case cancelled
+    case keychain(OSStatus)
+    case randomGeneration(OSStatus)
+    case tokenEndpoint(status: Int, code: String?)
+    case invalidTokenResponse
+    case reauthenticationRequired(accountID: String, reason: ReauthenticationReason)
+}
+
+public struct OAuthCredential: Codable, Equatable, Sendable {
+    public var accessToken: String
+    public var refreshToken: String?
+    public var expiresAt: Date
+    public var scopes: [String]
+
+    public init(accessToken: String, refreshToken: String?, expiresAt: Date, scopes: [String] = []) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.scopes = scopes
+    }
+}
+
+public protocol CredentialStore: Sendable {
+    func load(accountID: String) async throws -> OAuthCredential?
+    func save(_ credential: OAuthCredential, accountID: String) async throws
+    func delete(accountID: String) async throws
+}
+
+/// A rejected token is supplied so concurrent HTTP 401s share a single refresh.
+public protocol AccessTokenProvider: Sendable {
+    func accessToken(for accountID: String) async throws -> String
+    func refreshAccessToken(for accountID: String, rejectedToken: String) async throws -> String
+}
+
+@MainActor
+public protocol OAuthAuthorizing: Sendable {
+    func authorize(url: URL, callbackScheme: String) async throws -> URL
+}
+
+public struct PKCE: Sendable {
+    public let verifier: String
+    public var challenge: String { Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))) }
+
+    public init(verifier: String) throws {
+        guard (43...128).contains(verifier.utf8.count),
+              verifier.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+                  || (48...57).contains($0) || [45, 46, 95, 126].contains($0) }) else {
+            throw OAuthError.invalidConfiguration("PKCE verifier must contain 43–128 unreserved ASCII characters")
+        }
+        self.verifier = verifier
+    }
+
+    public static func generate() throws -> Self { try Self(verifier: randomURLSafeString()) }
+
+    static func randomURLSafeString() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let result = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard result == errSecSuccess else { throw OAuthError.randomGeneration(result) }
+        return base64URL(Data(bytes))
+    }
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+}
+
+enum FormEncoding {
+    static func data(_ fields: [String: String]) -> Data {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return Data(fields.sorted(by: { $0.key < $1.key }).map {
+            "\($0.key.addingPercentEncoding(withAllowedCharacters: allowed)!)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed)!)"
+        }.joined(separator: "&").utf8)
+    }
+}
