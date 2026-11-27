@@ -21,6 +21,7 @@ import Testing
         let changed = try #require(try await f.store.conversationStates([key])[key])
         #expect(changed == ConversationState(isRead: true, isStarred: true, location: .archive, labels: []))
         #expect(try await f.store.conversations(in: .role(.inbox, account: f.me.id)).isEmpty)
+        #expect(try await f.store.conversations(in: .archived(account: nil)).map(\.providerThreadId) == ["t1"])
 
         try await f.store.replaceConversationState(initial, for: key)
         #expect(try await f.store.conversationStates([key])[key] == initial)

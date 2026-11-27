@@ -34,15 +34,17 @@ enum MailReader {
                 WHERE cf.role = ?\(accountClause)\(cursorClause)
                 ORDER BY cf.lastMessageDate DESC, cf.conversationId DESC LIMIT ?
                 """
-        case .allMail(let account), .starredOrFlagged(let account):
+        case .allMail(let account), .starredOrFlagged(let account), .archived(let account):
             var accountClause = ""
             if let account { accountClause = " AND c.accountId = ?"; args.append(account) }
             var extra = ""
             if case .starredOrFlagged = scope { extra = " AND (c.isStarred OR c.isFlagged)" }
+            var excluded = "'trash', 'spam'"
+            if case .archived = scope { excluded += ", 'inbox'" }
             addCursor("c.lastMessageDate", "c.id")
             sql = """
                 SELECT c.* FROM conversation c
-                WHERE NOT EXISTS (SELECT 1 FROM conversationFolder x WHERE x.conversationId = c.id AND x.role IN ('trash', 'spam'))
+                WHERE NOT EXISTS (SELECT 1 FROM conversationFolder x WHERE x.conversationId = c.id AND x.role IN (\(excluded)))
                 \(accountClause)\(extra)\(cursorClause)
                 ORDER BY c.lastMessageDate DESC, c.id DESC LIMIT ?
                 """

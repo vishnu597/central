@@ -9,6 +9,8 @@ public enum MailboxScope: Sendable, Hashable {
     case role(FolderRole, account: AccountID?)
     /// Everything except trash and spam.
     case allMail(account: AccountID?)
+    /// Archived: everything outside the inbox, trash and spam.
+    case archived(account: AccountID?)
     /// Starred (Gmail) or flagged (Outlook) conversations.
     case starredOrFlagged(account: AccountID?)
 }
