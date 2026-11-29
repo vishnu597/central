@@ -89,6 +89,10 @@ struct HintBar: View {
                 PendingGlyph(size: 9)
                 Text("Syncing older mail · \(Int(sync.fraction * 100))%")
                     .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+            } else if let index = model.searchIndexing {
+                PendingGlyph(size: 9)
+                Text("Indexing for search · \(Int(index.fraction * 100))%")
+                    .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
             } else {
                 Circle().fill(Palette.sage).frame(width: 5, height: 5)
                 Text("Up to date").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)

@@ -49,6 +49,17 @@ final class DeferredMailboxDataSource: MailboxDataSource {
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary] {
         await live?.search(query, in: scope) ?? []
     }
+    func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]> {
+        let environment = environment
+        return AsyncStream { continuation in
+            let task = Task {
+                guard let live = try? await environment.value.get().data else { continuation.finish(); return }
+                for await results in live.searchUpdates(query, in: scope) { continuation.yield(results) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
     func enqueue(_ operation: MailOperation) async { await live?.enqueue(operation) }
     func retry(_ operation: UIOperationID) async { await live?.retry(operation) }
     func undo(_ operation: UIOperationID) async -> Bool { await live?.undo(operation) ?? false }

@@ -18,6 +18,8 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     let router: MailProviderRouter
     let coordinator: MailSyncCoordinator
     let outboxDirectory: URL
+    /// On-device semantic index (nil when no NaturalLanguage model is available).
+    let indexer: SemanticIndexer?
 
     private let stream: AsyncStream<MailEvent>
     private let continuation: AsyncStream<MailEvent>.Continuation
@@ -39,7 +41,8 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     private var changeDebounce: Task<Void, Never>?
 
     public init(store: CentralStore, engine: SyncEngine, router: MailProviderRouter, coordinator: MailSyncCoordinator,
-                outboxDirectory: URL) {
+                outboxDirectory: URL, indexer: SemanticIndexer? = nil) {
+        self.indexer = indexer
         self.store = store
         self.engine = engine
         self.router = router
@@ -116,6 +119,30 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         let text = MailboxMapping.queryString(query)
         guard let hits = try? await store.searchConversations(text, options: SearchOptions(limit: 200)) else { return [] }
         return await summaries(hits.map(\.conversation))
+    }
+
+    /// Keyword results first, then semantic-only matches appended below (CentralStore keeps
+    /// the shown prefix unchanged). Deterministic filters apply to both.
+    public nonisolated func searchUpdates(_ query: UISearchQuery, in scope: UIScope?) -> AsyncStream<[ConversationSummary]> {
+        let text = MailboxMapping.queryString(query)
+        let store = store
+        let semantic = indexer?.index
+        return AsyncStream { continuation in
+            let task = Task {
+                do {
+                    for try await update in store.searchConversationUpdates(text, options: SearchOptions(limit: 200), semantic: semantic) {
+                        let hits: [ConversationSearchHit] = switch update {
+                        case .initial(let h), .refined(let h): h
+                        }
+                        let items = await self.summaries(hits.map(\.conversation))
+                        guard !Task.isCancelled else { break }
+                        continuation.yield(items)
+                    }
+                } catch {}
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     // MARK: - Mailbox actions
@@ -303,6 +330,15 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         let incoming = coordinator.updates.stream()
         Task { for await event in engineEvents { self.handle(event) } }
         Task { for await event in incoming { self.handle(event) } }
+        if let indexer {
+            let continuation = continuation
+            Task {
+                for await p in indexer.progress {
+                    continuation.yield(.searchIndex(SearchIndexProgress(indexed: p.indexed, total: p.total)))
+                }
+            }
+            await indexer.schedule()
+        }
     }
 
     private func handle(_ event: SyncEvent) {
@@ -363,6 +399,7 @@ public actor LiveMailboxDataSource: MailboxDataSource {
             continuation.yield(.sync(SyncProgress(accountID: account, indexed: indexed, total: total)))
         case .changed:
             scheduleChanged()
+            if let indexer { Task { await indexer.schedule() } }
         case .authenticationRequired(let account):
             continuation.yield(.authenticationRequired(account))
         case .failed:
