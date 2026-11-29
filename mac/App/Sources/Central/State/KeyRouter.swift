@@ -6,11 +6,14 @@ import CentralMail
 /// A local event monitor sees key-downs before the responder chain, so the
 /// router can act on them anywhere in the window — but it steps aside whenever
 /// a text field or editor has focus, so typing "e" in a search never archives.
-/// Shortcuts with ⌘/⌃/⌥ are left to the menu bar.
+/// Which key runs which command comes from `model.shortcuts`, the same store
+/// the menus, palette and hint bar read. Menu shortcuts are left to the menu bar.
 @MainActor
 final class KeyRouter {
     private let model: AppModel
     private var monitor: Any?
+    /// The main window. Keys typed in other windows (Settings) are ignored.
+    weak var window: NSWindow?
 
     init(model: AppModel) {
         self.model = model
@@ -45,7 +48,11 @@ final class KeyRouter {
         let isUp = code == Key.up
         let isDown = code == Key.down
         let window = event.window
+        if let main = self.window, window !== main { return false }
+        if model.shortcuts.isRecording { return false }
         let typing = (window?.firstResponder as? NSTextView)?.isEditable == true
+        let resolver = model.shortcuts.resolver
+        let stroke = KeyStroke(event: event)
 
         if model.onboardingVisible { return false }
 
@@ -58,7 +65,8 @@ final class KeyRouter {
         }
 
         if model.shortcutsVisible {
-            if isEscape || event.characters == "?" { model.shortcutsVisible = false; return true }
+            let toggle = stroke.map { resolver.binding(Command.showShortcuts.bindingID, .key) == KeyBinding($0) } ?? false
+            if isEscape || toggle { model.shortcutsVisible = false; return true }
             return false
         }
 
@@ -88,81 +96,63 @@ final class KeyRouter {
             return false
         }
 
-        if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) { return false }
+        guard let stroke else { return false }
+        let scopes = model.activeShortcutScopes
 
-        let ch = event.charactersIgnoringModifiers ?? ""
+        // Chords: run a customised key binding unless the menu bar owns it.
+        if stroke.isChord {
+            guard model.pendingPrefix == nil, resolver.command(forMenu: KeyBinding(stroke)) == nil,
+                  let id = resolver.command(forKey: KeyBinding(stroke), activeScopes: scopes),
+                  let command = Command(rawValue: id) else { return false }
+            run(command)
+            return true
+        }
 
         if let prefix = model.pendingPrefix {
             model.endPrefix()
-            switch (prefix, ch) {
-            case ("g", "i"): model.perform(.goInbox)
-            case ("g", "s"): model.perform(.goStarred)
-            case ("g", "t"): model.perform(.goSent)
-            case ("g", "d"): model.perform(.goDrafts)
-            case ("g", "a"): model.perform(.goArchive)
-            case ("*", "a"): model.perform(.selectAll)
-            case ("*", "n"): model.perform(.clearSelection)
-            default: break
+            if let id = resolver.command(forKey: KeyBinding([prefix, stroke]), activeScopes: scopes),
+               let command = Command(rawValue: id) {
+                run(command)
             }
             return true
         }
 
+        // Return in the sidebar opens the list; in the reader it does nothing
+        // (the message has focus) unless it's been bound to something there.
+        if isReturn && model.focusedPane == .sidebar { model.focus(.list); return true }
+
+        if let id = resolver.command(forKey: KeyBinding(stroke), activeScopes: scopes),
+           let command = Command(rawValue: id) {
+            if command == .open && model.focusedPane == .reader { return true }
+            run(command)
+            return true
+        }
+        if resolver.isPrefix(stroke, activeScopes: scopes) {
+            model.beginPrefix(stroke)
+            return true
+        }
+
+        // Built-in navigation that isn't a command.
         if isEscape {
-            if !model.bulk.isEmpty { model.perform(.clearSelection) }
-            else if model.focusMode { model.perform(.back) }
-            else if model.isSearching { model.clearSearch() }
+            if model.isSearching { model.clearSearch() }
             else if model.focusedPane == .reader { model.focus(.list) }
             return true
         }
-        if isReturn {
-            switch model.focusedPane {
-            case .sidebar: model.focus(.list)
-            case .list: model.perform(.open)
-            case .reader: break
-            }
-            return true
-        }
-        if code == Key.tab {
-            model.perform(flags.contains(.shift) ? .focusPreviousPane : .focusNextPane)
-            return true
-        }
+        if isReturn { return true }
         if isUp || isDown {
             // In the reader, arrows scroll the message; elsewhere they move the cursor.
             if model.focusedPane == .reader { return false }
             model.moveCursor(isDown ? 1 : -1)
             return true
         }
-
-        let command: Command? = switch ch {
-        case "j": .next
-        case "k": .previous
-        case "e", "y": .archive
-        case "#": .trash
-        case "!": .markSpam
-        case "s": .toggleStar
-        case "u": .toggleUnread
-        case "x": .toggleSelect
-        case "z": .undo
-        case "r": .reply
-        case "a": .replyAll
-        case "f": .forward
-        case "c": .compose
-        case "/": .search
-        case "?": .showShortcuts
-        case "I": .loadImages
-        case "o": .open
-        default: nil
-        }
-        if let command {
-            if command == .undo, model.pendingUndoSend != nil { model.undoSendIfPending(); return true }
-            model.perform(command)
-            return true
-        }
-        if ch == "g" || ch == "*" {
-            model.beginPrefix(ch)
-            return true
-        }
         return false
+    }
+}
+
+extension KeyRouter {
+    private func run(_ command: Command) {
+        if command == .undo, model.pendingUndoSend != nil { model.undoSendIfPending(); return }
+        model.perform(command)
     }
 }
 
