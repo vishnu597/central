@@ -200,7 +200,8 @@ private struct MessageCard: View {
                     .padding(.leading, bodyInset)
             }
             MessageWebView(html: message.html, allowRemote: imagesAllowed, designed: message.isDesigned,
-                           dark: colorScheme == .dark, height: $bodyHeight)
+                           dark: colorScheme == .dark, height: $bodyHeight,
+                           onLoad: { [id = conversation.id] in model.readerContentReady(id) })
                 .frame(height: bodyHeight)
                 .padding(message.isDesigned ? Space.s : 0)
                 .background {

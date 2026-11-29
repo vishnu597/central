@@ -77,7 +77,10 @@ struct ConversationListView: View {
                             me: model.account(c.accountID)?.emailAddress
                         )
                         .id(c.id)
-                        .onAppear { model.loadMoreIfNeeded(c.id) }
+                        .onAppear {
+                            model.loadMoreIfNeeded(c.id)
+                            model.listRowsAppeared()
+                        }
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.xs, bottom: 0, trailing: Space.xs))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -95,6 +98,10 @@ struct ConversationListView: View {
     }
 
     @ViewBuilder private var emptyState: some View {
+        emptyStateContent.onAppear { model.listRowsAppeared() }
+    }
+
+    @ViewBuilder private var emptyStateContent: some View {
         if model.isSearching {
             EmptyState(title: "No matches",
                        message: "Nothing in your synced mail matches this search. Remove a filter or try fewer words.",

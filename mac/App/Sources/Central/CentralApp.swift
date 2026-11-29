@@ -22,7 +22,10 @@ struct CentralApp: App {
             _model = State(initialValue: AppModel(data: mock, mock: mock))
         } else {
             // Store, sync engine and providers open on a background task; the UI starts at once.
-            let live = LiveLaunch.make()
+            // A scripted benchmark launch never configures OAuth, so it can't reach a provider.
+            let live = BenchmarkLaunch.isEnabled
+                ? LiveLaunch.make(auth: AuthConfiguration(google: nil, microsoft: nil))
+                : LiveLaunch.make()
             _model = State(initialValue: AppModel(data: live.data, connector: live.connector))
         }
     }
