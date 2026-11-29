@@ -43,3 +43,14 @@ import Testing
     ])
     #expect(EmailAddress.parse("carol@example.com (Carol)") == EmailAddress("carol@example.com", name: "Carol"))
 }
+
+@Test func sendIdentityPrefersCustomSignature() {
+    var identity = SendIdentity(accountID: "acc", address: "Me@Example.com", providerSignature: "From Gmail")
+    #expect(identity.signature == "From Gmail")
+    #expect(identity.matches("me@example.com"))
+    identity.customSignature = "Edited"
+    #expect(identity.signature == "Edited")
+    identity.customSignature = ""
+    #expect(identity.signature.isEmpty)  // explicitly no signature
+    #expect(identity.id == "acc|me@example.com")
+}

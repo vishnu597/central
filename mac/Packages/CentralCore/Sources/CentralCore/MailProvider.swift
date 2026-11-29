@@ -14,6 +14,10 @@ public protocol MailProvider: Sendable {
     /// The signed-in user's address, used to create the local `Account`.
     func accountProfile() async throws -> ProviderAccountProfile
 
+    /// Addresses the account can send as (primary + verified aliases), with the provider's
+    /// signatures. Defaults to none; callers then use the primary address.
+    func sendAsIdentities() async throws -> [SendIdentity]
+
     /// Labels (Gmail) or folders (Outlook), system ones included.
     func folders() async throws -> [RemoteFolder]
 

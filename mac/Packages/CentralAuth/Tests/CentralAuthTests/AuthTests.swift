@@ -162,3 +162,19 @@ private func form(_ request: URLRequest) -> [String: String] {
     await #expect(throws: OAuthError.reauthenticationRequired(accountID: "a", reason: .missingRefreshToken)) { try await client.accessToken(for: "a") }
     #expect(calls.value == 0)
 }
+
+@Test @MainActor func reconnectPassesLoginHint() async throws {
+    let (client, _) = setup { _ in (200, try fixture("authorization")) }
+    let seen = Counter()
+    let authorizer = Authorizer { url in
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        #expect(items.first(where: { $0.name == "login_hint" })?.value == "me@example.com")
+        seen.increment()
+        let state = try #require(items.first(where: { $0.name == "state" })?.value)
+        var callback = URLComponents(string: "com.example.central:/oauth")!
+        callback.queryItems = [.init(name: "state", value: state), .init(name: "code", value: "c")]
+        return callback.url!
+    }
+    try await client.authenticate(accountID: "a", authorizer: authorizer, loginHint: "me@example.com")
+    #expect(seen.value == 1)
+}

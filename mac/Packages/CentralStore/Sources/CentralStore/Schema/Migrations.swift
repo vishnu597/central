@@ -197,6 +197,11 @@ enum CentralSchema {
                 """)
         }
 
+        migrator.registerMigration("v4_sendIdentitiesAndContacts") { db in
+            try AccountSchema.createSendIdentities(db)
+            try AccountSchema.createContacts(db)
+        }
+
         return migrator
     }
 }
