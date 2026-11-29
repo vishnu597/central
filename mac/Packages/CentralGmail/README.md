@@ -6,7 +6,7 @@ Gmail REST provider, MIME parser, RFC 5322 composer, progressive/history sync, a
 
 Create a Google Cloud project, enable Gmail API, configure the OAuth consent screen/test users, and create a public native **Desktop app** OAuth client. Pass its client ID and registered redirect to CentralAuth; never embed a client secret. Register the custom URL scheme in the app's Info.plist and use an `ASWebAuthenticationSession` authorizer. The complete setup, plist keys, entitlements, and refresh behavior are described in [CentralAuth's README](../CentralAuth/README.md).
 
-Use `https://www.googleapis.com/auth/gmail.modify` for all APIs here. This restricted scope covers body/attachment reads, mutation, drafts/send, history, and watch; `https://mail.google.com/` is not needed because permanent message deletion is not exposed. Read-only products can choose `gmail.readonly`; metadata-only permission cannot read full/raw bodies and restricts search. `gmail.send` alone cannot support sync or drafts. See [Google's scope table](https://developers.google.com/workspace/gmail/api/auth/scopes).
+Use `https://www.googleapis.com/auth/gmail.modify` for all REST APIs here. This restricted scope covers body/attachment reads, mutation, drafts/send, history, and watch. Central also requests `https://mail.google.com/` (full Gmail access), because Gmail's IMAP server only accepts that scope and the IMAP IDLE push hints below sign in with it. Nothing here uses it for permanent deletion. Grants made before Central requested it don't include it; those accounts poll instead (see [IMAP IDLE push hints](#imap-idle-push-hints)). Read-only products can choose `gmail.readonly`; metadata-only permission cannot read full/raw bodies and restricts search. `gmail.send` alone cannot support sync or drafts. See [Google's scope table](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
 Restricted Gmail scopes require the relevant OAuth verification and Limited Use compliance before public distribution. A security assessment may be required when restricted data is transmitted to or stored on servers; review the actual data flow with Google's verification process. Keep mail content, OAuth tokens, and attachments on-device, and disclose all retention/use. A change-hint relay must not receive Gmail credentials or message bodies. These packages do not provide Google distribution approval.
 
@@ -85,6 +85,27 @@ After the snapshot, the engine replays history from the **pre-snapshot** baselin
 
 Persist `.checkpoint` only after every prior event is durable. Upserts/deletes must be idempotent so interrupted history replay can repeat safely. Sink errors stop sync without advancing the cursor. Never replace a durable cursor with a watch response or push hint's history ID.
 
+## IMAP IDLE push hints
+
+`GmailIdleWatcher` (in `Sources/CentralGmail/IMAP/`, adapted from Postline; see `mac/THIRD_PARTY_NOTICES.md`) keeps one TLS connection per account to `imap.gmail.com:993`, signs in with SASL XOAUTH2 using the account's OAuth token, selects `INBOX` and sits in IDLE (RFC 2177). It never downloads mail over IMAP. Each untagged `EXISTS`/`EXPUNGE`/`RECENT`/`FETCH` becomes a debounced (400 ms) `onChange` hint, and the app runs its normal history sync. In practice new mail shows up 1–2 s after Gmail receives it.
+
+```swift
+let watcher = GmailIdleWatcher(
+    accountID: accountID, emailAddress: profile.emailAddress, tokens: auth,
+    onChange: { await coordinator.pushHint(accountID) },            // the existing sync path
+    onStateChange: { state in await coordinator.setPushConnected(state.isWatching, for: accountID) })
+await watcher.start()
+await watcher.reconnectNow()   // network change / wake: drop the stale socket, reconnect now
+await watcher.stop()
+```
+
+- **Renewal.** IDLE is re-issued every 9 minutes (Gmail drops idle connections at about 29). If the server doesn't finish IDLE within 30 s of `DONE`, the connection counts as dead and is replaced.
+- **Drops.** Reconnects use exponential backoff with jitter (`IdleBackoff`: 2 s doubling to 120 s, up to 50 % randomized). The backoff resets after a good session, and each reconnect fires a catch-up hint. `NetworkIMAPTransport` also tears the socket down when its path stops being viable or a better path appears, so Wi-Fi/Ethernet/VPN changes reconnect promptly.
+- **Tokens.** A refused `AUTHENTICATE` gets one forced token refresh and a retry. A second refusal sets the state to `.unavailable(.authenticationFailed)` (logged with Gmail's decoded error challenge) and the watcher stops until `start()` is called again, for example after re-authentication. A server that refuses IDLE gives `.unavailable(.idleUnsupported)`. In both cases the app keeps polling, and the user sees no error.
+- **Testing.** The session runs over the `IMAPTransport` protocol, so the response parser (`IMAPResponse`), the XOAUTH2 exchange, IDLE renewal, dead-connection detection, backoff, debouncing and reconnects are all unit-tested against a scripted server (`Tests/CentralGmailTests/IMAPIdleTests.swift`). No network is involved.
+
+Logs go to the unified log under subsystem `studio.central.mac`, category `gmail-idle`. Tokens and addresses are never logged.
+
 ## Push and recovery
 
 Create a Pub/Sub topic in the same Google Cloud project as the OAuth client and grant `gmail-api-push@system.gserviceaccount.com` the Pub/Sub Publisher role on that topic. `watch(topicName:labelIDs:)` accepts the full `projects/<project>/topics/<topic>` name and returns history ID plus expiry; `stopWatch()` stops it. See [Gmail push configuration](https://developers.google.com/workspace/gmail/api/guides/push).
@@ -104,7 +125,7 @@ try await coordinator.recoverAfterWake()
 task.cancel()
 ```
 
-The coordinator coalesces overlapping syncs, renews watches daily/before expiry, and always polls as a fallback even if the relay closes or fails. Omitting topic/relay gives backend-free polling. Wake/reconnect always replay from the stored cursor, so missed/duplicate notifications do not skip mail. Polling has no guaranteed 1–3 second delivery latency; timely push requires a deployed relay. `onError` reports failures without discarding the cursor.
+The coordinator coalesces overlapping syncs, renews watches daily/before expiry, and always polls as a fallback even if the relay closes or fails. Omitting topic/relay gives backend-free polling. Wake/reconnect always replay from the stored cursor, so missed/duplicate notifications do not skip mail. Polling has no guaranteed 1–3 second delivery latency. The app gets timely delivery from the backend-free IMAP IDLE hints above, and the Pub/Sub relay path stays available as an alternative. `onError` reports failures without discarding the cursor.
 
 Reads and idempotent mutations use bounded exponential backoff with jitter on 429/5xx and Gmail's 403 quota reasons, respecting numeric or HTTP-date `Retry-After`. Sends and draft creation opt out. A 401 refreshes once; a repeated rejection is a typed CentralAuth reauthentication error. URLSession and backoff sleeps respect task cancellation. Do not follow untrusted redirects in app-provided custom URLSession delegates or log Authorization headers/wire bodies.
 
@@ -121,6 +142,7 @@ Reads and idempotent mutations use bounded exponential backoff with jitter on 42
 | `MIMEParser`, `ParsedMail`, `ParsedAttachment`, `RemoteBodyPart` | Decoded text, inline/files, remote body references |
 | `GmailSyncEngine`, `MailSyncEvent`, `SyncCursor` | Inbox-first snapshot, paginated history, progress/checkpoints |
 | `GmailSyncCoordinator`, `MailSyncSink`, `PushNotificationRelay` | Coalescing, watch renewal, push hints, polling, wake recovery |
+| `GmailIdleWatcher`, `IMAPTransport`, `NetworkIMAPTransport`, `IMAPResponse`, `IdleBackoff` | IMAP IDLE push hints (XOAUTH2), renewal, jittered reconnect |
 | `RetryPolicy`, `GmailError` | Injectable backoff and typed HTTP/history/delivery failures |
 
 ## Validation

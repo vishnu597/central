@@ -61,6 +61,7 @@ let package = Package(
                 .product(name: "CentralSync", package: "CentralSync"),
                 .product(name: "CentralAuth", package: "CentralAuth"),
                 .product(name: "CentralSyncTesting", package: "CentralSync"),
+                .product(name: "CentralGmail", package: "CentralGmail"),
             ],
             path: "Tests/CentralMailLiveTests"
         ),

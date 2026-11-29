@@ -69,6 +69,12 @@ public actor OAuthClient: AccessTokenProvider {
         return try await refresh(accountID: accountID, credential: credential).accessToken
     }
 
+    /// The scopes the provider granted for this account, as last reported by the token
+    /// endpoint. Empty when unknown; `nil` when there's no stored credential.
+    public func grantedScopes(for accountID: AccountID) async -> [String]? {
+        (try? await store.load(accountID: accountID.rawValue))?.scopes
+    }
+
     /// Always removes this account locally, including when provider revocation fails.
     public func disconnect(accountID: AccountID, revoke: Bool = true) async throws {
         revisions[accountID, default: 0] &+= 1
