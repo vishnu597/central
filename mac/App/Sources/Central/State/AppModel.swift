@@ -586,7 +586,9 @@ final class AppModel {
         case .undo: undo()
         case .next: moveCursor(1)
         case .previous: moveCursor(-1)
-        case .open: withMotion(.settle) { focusMode = true; focusedPane = .reader }
+        case .open:
+            if isDraftsScope, let id = cursorID { resumeDraft(id) }
+            else { withMotion(.settle) { focusMode = true; focusedPane = .reader } }
         case .back: withMotion(.settle) { focusMode = false; focusedPane = .list }
         case .search: focus(.list); searchFocused = true
         case .palette: paletteVisible.toggle()
@@ -712,7 +714,7 @@ final class AppModel {
     // MARK: - Composer
 
     func openComposer(_ mode: ComposeMode) {
-        if let composer, !composer.draft.isEmpty { composer.flushSave() }
+        if let composer, !composer.draft.isEmpty { composer.finish() }
         let fallback = accounts.first?.id ?? AccountID("work")
         var draft = ComposeDraft(mode: mode, fromAccountID: fallback)
         if case .new = mode, case .mailbox(let a, _) = scope { draft.fromAccountID = a }
@@ -749,7 +751,7 @@ final class AppModel {
         if composer.draft.isEmpty {
             Task { await data.discardDraft(composer.draft.id) }
         } else {
-            composer.flushSave()
+            composer.finish()
             showToast(key: "draft", message: "Draft saved", detail: composer.draft.subject.isEmpty ? nil : composer.draft.subject, tone: .success, lifetime: 2.4)
         }
         withMotion(.present) { self.composer = nil }
@@ -767,6 +769,7 @@ final class AppModel {
 
     private func restoreDraft(_ draft: ComposeDraft) {
         composer = ComposerModel(draft: draft, data: data)
+        composer?.flushSave() // the discard deleted it; save it again
         dismissToast(key: "draft")
     }
 
@@ -907,7 +910,61 @@ final class AppModel {
             let name = account(id)?.emailAddress ?? "an account"
             showToast(key: "auth-\(id)", message: "Reconnect \(name)", detail: "Changes are saved and will sync after you sign in again.",
                       tone: .failure, lifetime: 10)
+        case .draftSync(let id, let state):
+            handleDraftSync(id, state)
+        case .draftChangedElsewhere(let id, let newer, let keptBoth):
+            handleDraftChangedElsewhere(id, newer: newer, keptBoth: keptBoth)
         }
+    }
+
+    // MARK: - Drafts
+
+    var isDraftsScope: Bool {
+        switch scope {
+        case .unified(let role): role == .drafts
+        case .mailbox(let account, let id): mailbox(account, id)?.role == .drafts
+        }
+    }
+
+    /// Reopens the draft under the cursor (Return / double-click in Drafts).
+    func resumeDraft(_ id: ConversationKey) {
+        Task {
+            guard let draft = await data.resumeDraft(id) else {
+                withMotion(.settle) { focusMode = true; focusedPane = .reader }
+                return
+            }
+            if let composer, composer.id != draft.id, !composer.draft.isEmpty { composer.finish() }
+            composer = ComposerModel(resuming: draft, data: data)
+            paletteVisible = false
+        }
+    }
+
+    private func handleDraftSync(_ id: DraftID, _ state: DraftSyncState) {
+        if let composer, composer.id == id { composer.serverState = state }
+        guard let row = conversations.first(where: { $0.id.localDraftID == id })?.id else { return }
+        switch state {
+        case .savedLocally, .syncing: badges[row] = isOnline ? .pending : .queued
+        case .synced: badges[row] = nil
+        case .failed(let reason): badges[row] = .failed("Saved on this Mac only: \(reason)")
+        }
+    }
+
+    /// Last-writer rules live in the outbox; here we only keep an open composer honest:
+    /// a clean composer shows the newer version, an edited one keeps its text (both kept).
+    private func handleDraftChangedElsewhere(_ id: DraftID, newer: ComposeDraft?, keptBoth: Bool) {
+        if let composer, composer.id == id {
+            if keptBoth {
+                showToast(key: "draft-conflict", message: "Draft edited on another device",
+                          detail: "Both versions are kept in Drafts.", tone: .neutral, lifetime: 6)
+            } else if let newer, !composer.hasUnsavedEdits {
+                composer.replaceContent(newer)
+                showToast(key: "draft-conflict", message: "Draft updated from another device", tone: .neutral, lifetime: 3)
+            }
+        } else if keptBoth {
+            showToast(key: "draft-conflict", message: "A draft was edited here and on another device",
+                      detail: "Both versions are kept in Drafts.", tone: .neutral, lifetime: 6)
+        }
+        if isDraftsScope { Task { await reloadList() } }
     }
 
     private func handleOutbox(_ item: OutboxItem) {

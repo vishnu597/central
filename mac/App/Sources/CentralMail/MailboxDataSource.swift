@@ -16,6 +16,11 @@ public enum MailEvent: Sendable {
     case conversationsChanged
     /// The account's credentials expired or were revoked. Its changes wait until it reconnects.
     case authenticationRequired(AccountID)
+    /// A saved draft's server copy changed state (saved locally → syncing → synced / failed).
+    case draftSync(DraftID, DraftSyncState)
+    /// A draft was changed (or deleted, `nil`) on another device. `keptBoth` means it was also
+    /// edited here, so both versions were kept as separate drafts.
+    case draftChangedElsewhere(DraftID, ComposeDraft?, keptBoth: Bool)
 }
 
 /// Position after the last row of a page. Opaque to the UI.
@@ -76,8 +81,16 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     /// case the caller enqueues the inverse action itself.
     func undo(_ operation: OperationID) async -> Bool
 
+    /// Durably saves the composer's latest content on this Mac (then syncs it to the server
+    /// in the background). Returns when the local save is committed.
     func saveDraft(_ draft: ComposeDraft) async throws -> Date
+    /// Discards a draft here and on the server.
     func discardDraft(_ id: DraftID) async
+    /// The draft behind a row in a Drafts list, ready to reopen in the composer (importing a
+    /// server draft created elsewhere if needed). `nil` if the row isn't a draft.
+    func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft?
+    /// The composer for this draft closed (its server copy may now follow remote edits).
+    func draftClosed(_ id: DraftID) async
     /// Hand a draft to the outbox. Must be idempotent per `DraftID` so a retry
     /// can never produce a duplicate send.
     func send(_ draft: ComposeDraft) async
@@ -102,6 +115,8 @@ extension MailboxDataSource {
     }
 
     public func undo(_ operation: OperationID) async -> Bool { false }
+    public func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft? { nil }
+    public func draftClosed(_ id: DraftID) async {}
 }
 
 /// Signs accounts in. Implemented by the live environment; absent on mock data.

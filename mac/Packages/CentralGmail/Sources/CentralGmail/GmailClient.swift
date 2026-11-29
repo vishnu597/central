@@ -83,6 +83,14 @@ public struct GmailClient: GmailAPI {
     public func getDraft(id: String, format: MessageFormat = .full) async throws -> GmailDraft {
         try await request(["drafts", id], query: [URLQueryItem(name: "format", value: format.rawValue)])
     }
+    /// `users.drafts.list`. `query` uses Gmail search syntax (e.g. `rfc822msgid:<id>`).
+    public func listDrafts(query: String? = nil, pageToken: String? = nil, pageSize: Int = 100) async throws -> GmailPage<GmailDraft> {
+        var items = [URLQueryItem(name: "maxResults", value: String(min(500, max(1, pageSize))))]
+        if let query { items.append(.init(name: "q", value: query)) }
+        if let pageToken { items.append(.init(name: "pageToken", value: pageToken)) }
+        let page: DraftsResponse = try await request(["drafts"], query: items)
+        return .init(items: page.drafts ?? [], nextPageToken: page.nextPageToken, estimatedTotal: page.resultSizeEstimate)
+    }
     public func deleteDraft(id: String) async throws {
         let _: EmptyResponse = try await request(["drafts", id], method: "DELETE")
     }
@@ -194,6 +202,7 @@ public struct GmailClient: GmailAPI {
 private struct LabelsResponse: Decodable, Sendable { let labels: [GmailLabel]? }
 private struct MessagesResponse: Decodable, Sendable { let messages: [GmailMessage]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
 private struct ThreadsResponse: Decodable, Sendable { let threads: [GmailThread]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
+private struct DraftsResponse: Decodable, Sendable { let drafts: [GmailDraft]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
 private struct EmptyResponse: Decodable, Sendable {}
 private struct RawMessage: Encodable { let raw: String; let threadId: String? }
 private struct DraftRequest: Encodable { let message: RawMessage }

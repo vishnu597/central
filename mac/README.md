@@ -65,6 +65,38 @@ MailSyncCoordinator (actor): provider.folders() → store; provider.sync(from: s
 - **Mock.** `MockMailboxDataSource` stays behind the same protocol. The app uses it with `-CentralMockData YES`, and automatically for `-CentralScene`/`-CentralSnapshot`, so demo scenes and window snapshots don't change.
 - **Sign-in.** Onboarding calls `LiveAccountConnector.connect(_:)`. That runs the CentralAuth browser flow under a fresh account ID, then `MailEnvironment.addAccount`. `addAccount` reads the provider profile, stores the account (or re-keys credentials onto an existing account with the same address), registers the provider, and starts the first sync.
 
+## Drafts
+
+Drafts are local-first and synced to the provider's Drafts (Gmail `users.drafts`, Graph
+Drafts folder):
+
+- **Local save.** The composer autosaves 1 s after the last edit. `saveDraft` returns only
+  after the outbox has committed the revision to `sync.sqlite` (WAL, `synchronous=FULL`).
+  The composer draft and its outbox record share one UUID, so drafts reopen after a relaunch
+  with To/Cc/Bcc, subject, body, staged attachments and reply context (`DraftContext`).
+- **Server copy.** The outbox uploads the *latest* revision 2 s after an edit. Saves inside
+  that window coalesce, and an upload in flight picks up newer revisions when it finishes.
+  The first upload creates the draft, and every later one updates the returned draft id.
+  Creates are write-ahead: a crash or timeout is resolved with `findDraft` (by the draft's own
+  header), never by a second create. If the server save fails, the local copy stays and the
+  composer and Drafts row show "Saved on this Mac — not synced".
+- **List.** Drafts lists merge local drafts (one row each, under `local-draft:<uuid>` keys)
+  with synced server drafts. Rows whose draft this Mac tracks are hidden, so a draft never
+  shows twice. Return or a double-click in Drafts reopens the draft. A server-only draft is
+  adopted (attachments downloaded) on open.
+- **Send** is send-then-delete. The draft goes through the normal idempotent outbox send (one
+  Message-ID for its lifetime, verified before any resend). The server draft is deleted after
+  the send succeeds. The draft's header differs from the send Message-ID, so the two can never be
+  confused. **Discard** keeps a tombstone until the server copy is deleted.
+- **Edited elsewhere** (`Outbox.reconcileServerDrafts`, run a few seconds after incoming
+  sync changes). The draft's `version` (Gmail message id, Graph `changeKey`) is compared with
+  versions this Mac produced:
+  - Changed on the server, clean here and not open: the server version wins.
+  - Changed on the server while edited or open here: both are kept. The server version
+    becomes its own draft, and the local one is uploaded as a new server draft.
+  - Deleted on the server, clean here: removed locally.
+  - Deleted on the server while edited or open here: re-created on the server.
+
 ## OAuth configuration
 
 Client IDs are configuration, never source. Both providers use public clients with
@@ -129,7 +161,6 @@ mailbox. Before calling the integration done, check by hand:
 7. **Background behavior.** Check polling (60 s), sleep/wake and network changes on a real machine.
    There is no push relay, so new mail takes up to a minute.
 
-Known gaps (not implemented in this integration): snooze, Outlook categories, server-side drafts
-(composer drafts live in the local outbox only and aren't restored after relaunch),
+Known gaps (not implemented in this integration): snooze, Outlook categories,
 account removal UI (`MailEnvironment.removeAccount` exists), and the Developer menu,
 which only affects mock data.

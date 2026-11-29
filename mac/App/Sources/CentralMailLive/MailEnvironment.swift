@@ -38,7 +38,9 @@ public final class MailEnvironment: Sendable {
                 session: URLSession? = nil, gmailBaseURL: URL? = nil, graphBaseURL: URL? = nil,
                 pollingInterval: Duration = .seconds(60),
                 clock: any SyncClock = SystemClock(),
-                queueConfiguration: MailboxOperationQueue.Configuration = .init()) throws {
+                queueConfiguration: MailboxOperationQueue.Configuration = .init(),
+                outboxConfiguration: Outbox.Configuration = .init(),
+                draftReconcileDelay: Duration = .seconds(3)) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
@@ -48,6 +50,7 @@ public final class MailEnvironment: Sendable {
         let engine = SyncEngine.make(
             persistence: persistence, local: StoreLocalMailbox(store: store), provider: router,
             reachability: reachability, lifecycle: lifecycle, clock: clock, queueConfiguration: queueConfiguration,
+            outboxConfiguration: outboxConfiguration,
             recovery: { _ in await recoveryTarget.withLock { $0 }?.syncAll() })
         let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, pollingInterval: pollingInterval)
         recoveryTarget.withLock { $0 = coordinator }
@@ -57,7 +60,7 @@ public final class MailEnvironment: Sendable {
         self.engine = engine
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
-                                          outboxDirectory: outboxFiles)
+                                          outboxDirectory: outboxFiles, draftReconcileDelay: draftReconcileDelay)
         self.auth = auth
         self.credentials = credentials
         self.session = session
