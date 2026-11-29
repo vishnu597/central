@@ -122,14 +122,27 @@ mailbox. Before calling the integration done, check by hand:
    Outlook replies via `sendMail` (Graph may not thread them the way Outlook's own reply
    does), attachments over 3 MB through Graph upload sessions, and the
    "already sent?" verification after a crash mid-send on both providers.
-6. **Re-authentication.** A revoked or expired grant shows a "Reconnect" toast, and
-   queued changes wait. There is no dedicated re-auth button yet. Signing in again
-   from onboarding with the same address re-keys the credentials onto the existing
-   account.
+6. **Re-authentication.** A revoked or expired grant (`invalid_grant`, or a 401 after a
+   refresh) marks the account "Signed out" in the sidebar and shows one toast with a
+   Reconnect action; queued changes wait and polling skips the account. Reconnect (toast,
+   sidebar, account context menu, or Settings > Accounts) re-runs the browser sign-in with
+   the address as `login_hint`, checks the profile is the same address, re-keys the
+   credentials onto the existing account and resumes its queue, outbox and sync.
 7. **Background behavior.** Check polling (60 s), sleep/wake and network changes on a real machine.
    There is no push relay, so new mail takes up to a minute.
 
+Accounts: Settings > Accounts (⌘,) and the sidebar account context menu remove an account
+after confirmation. `MailEnvironment.removeAccount` deletes its store rows (mail, folders,
+FTS rows, attachments, sync cursors, send-as identities, contacts), cached files, queued
+operations, outbox messages and their staged files, and its Keychain item (revoking the
+grant when online); `CentralStore.localRowCounts(accountID:)` verifies nothing is left.
+Gmail send-as aliases (`users.settings.sendAs`) are refreshed at sign-in and launch and offered
+in the composer's From menu; Outlook offers its primary address. Each address has a
+signature (Gmail's by default, editable in Settings) that the composer inserts and swaps when
+the From changes. Recipient fields autocomplete from a contact index the store keeps as mail
+arrives (FTS5 prefix lookup, ranked by how often and how recently you exchanged mail).
+
 Known gaps (not implemented in this integration): snooze, Outlook categories, server-side drafts
-(composer drafts live in the local outbox only and aren't restored after relaunch),
-account removal UI (`MailEnvironment.removeAccount` exists), and the Developer menu,
-which only affects mock data.
+(composer drafts live in the local outbox only and aren't restored after relaunch), Outlook
+signatures from the server (Graph has no API for them; set one in Settings), and the
+Developer menu, which only affects mock data.

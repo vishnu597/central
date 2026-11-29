@@ -97,6 +97,8 @@ public actor MailboxOperationQueue {
     private var isStarted = false
     public private(set) var isPaused = false
     public private(set) var suspendedAccounts: Set<AccountID> = []
+    /// Accounts removed while this queue runs; late writes for them are discarded.
+    private var removedAccounts: Set<AccountID> = []
     private var isProcessing = false
     private var recentlyCompleted: [MailboxOperation] = []
     private var workAvailable: (@Sendable () -> Void)?
@@ -697,6 +699,27 @@ public actor MailboxOperationQueue {
 
     public func recentlyCompletedOperations() -> [MailboxOperation] { recentlyCompleted }
 
+    // MARK: - Account removal
+
+    /// Forgets every operation for `account` (pending, in flight, failed) and its
+    /// persisted rows. In-flight results that land afterwards are dropped, not re-saved.
+    /// Local effects are not rolled back: the account's local data is being deleted.
+    @discardableResult
+    public func removeOperations(for account: AccountID) async throws -> [OperationID] {
+        await mutationLock.lock()
+        defer { mutationLock.unlock() }
+        removedAccounts.insert(account)
+        let ids = operations.values.filter { $0.key.account == account }.map(\.id)
+        try persistence.saveOperations([], deleting: ids)
+        for id in ids { operations[id] = nil }
+        recentlyCompleted.removeAll { $0.key.account == account }
+        suspendedAccounts.remove(account)
+        return ids
+    }
+
+    /// Lets a removed account's address be added again later.
+    public func allowAccount(_ account: AccountID) { removedAccounts.remove(account) }
+
     // MARK: - Internals
 
     private func orderedOperations() -> [MailboxOperation] {
@@ -704,11 +727,13 @@ public actor MailboxOperationQueue {
     }
 
     private func store(_ operation: MailboxOperation) {
+        guard !removedAccounts.contains(operation.key.account) else { return }
         operations[operation.id] = operation
         persist([operation])
     }
 
     private func persist(_ upserts: [MailboxOperation], deleting deletions: [OperationID] = []) {
+        let upserts = upserts.filter { !removedAccounts.contains($0.key.account) }
         do {
             try persistence.saveOperations(upserts, deleting: deletions)
         } catch {

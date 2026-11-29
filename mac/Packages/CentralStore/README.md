@@ -25,7 +25,19 @@ swift run -c release CentralStoreBenchmark 20000 20 # [messageCount] [iterations
 
 Every cached file sits under its account's directory. `removeAccount(id:)` deletes the account's
 rows, which cascades to folders, conversations, messages, membership, attachments, drafts, sync
-cursors and FTS rows, and then removes `accounts/<id>/`. Attachment filenames come from providers,
+cursors, send-as identities, contacts and FTS rows, and then removes `accounts/<id>/`.
+`localRowCounts(accountID:)` reports what's left per table (and orphaned FTS rows), so removal
+can be verified.
+
+## Send-as identities and contacts
+
+`sendIdentity` holds each account's addresses (primary + Gmail aliases) with the provider's
+signature and an optional local override (`replaceSendIdentities` keeps the override across
+refreshes; `setSignature` edits it). `contact` counts mail exchanged per (account, address) —
+sent-to counts for messages from me, received-from otherwise; drafts and no-reply senders are
+skipped — and `contact_fts` (external-content FTS5, prefix indexes) backs
+`contactSuggestions(matching:)`, which ranks by `(3·sent + received + 1) / (1 + age/30 days)`.
+Migration `v4` backfills both from mail already stored. Attachment filenames come from providers,
 so they're sanitized: separators, control characters and `..` are stripped, and a file can never
 escape its directory.
 

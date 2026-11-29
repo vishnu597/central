@@ -272,25 +272,31 @@ public struct ComposeDraft: Identifiable, Hashable, Sendable {
     public let id: DraftID
     public var mode: ComposeMode
     public var fromAccountID: AccountID
+    /// The send-as address (a Gmail alias). `nil` sends from the account's primary address.
+    public var fromAddress: String?
     public var to: [String]
     public var cc: [String]
+    public var bcc: [String]
     public var subject: String
     public var body: String
     public var attachments: [ComposeAttachment]
 
     public init(id: DraftID = DraftID(), mode: ComposeMode, fromAccountID: AccountID, to: [String] = [], cc: [String] = [],
-                subject: String = "", body: String = "", attachments: [ComposeAttachment] = []) {
+                subject: String = "", body: String = "", attachments: [ComposeAttachment] = [],
+                fromAddress: String? = nil, bcc: [String] = []) {
         self.id = id
         self.mode = mode
         self.fromAccountID = fromAccountID
+        self.fromAddress = fromAddress
         self.to = to
         self.cc = cc
+        self.bcc = bcc
         self.subject = subject
         self.body = body
         self.attachments = attachments
     }
 
-    public var isEmpty: Bool { to.isEmpty && cc.isEmpty && subject.isEmpty && body.isEmpty && attachments.isEmpty }
+    public var isEmpty: Bool { to.isEmpty && cc.isEmpty && bcc.isEmpty && subject.isEmpty && body.isEmpty && attachments.isEmpty }
 }
 
 public enum SendState: Sendable, Hashable {

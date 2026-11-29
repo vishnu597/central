@@ -39,6 +39,11 @@ struct CentralApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1380, height: 860)
         .commands { CentralCommands(model: model, appearance: $appearance) }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
     }
 
     private func applyAppearance(_ value: String) {

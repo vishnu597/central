@@ -114,7 +114,10 @@ public actor LiveMailboxDataSource: MailboxDataSource {
 
     public func search(_ query: UISearchQuery, in scope: UIScope?) async -> [ConversationSummary] {
         let text = MailboxMapping.queryString(query)
-        guard let hits = try? await store.searchConversations(text, options: SearchOptions(limit: 200)) else { return [] }
+        // A per-account scope restricts results to that account; unified scopes search everything.
+        var options = SearchOptions(limit: 200)
+        if case .mailbox(let account, _) = scope { options.accountIDs = [account] }
+        guard let hits = try? await store.searchConversations(text, options: options) else { return [] }
         return await summaries(hits.map(\.conversation))
     }
 
@@ -198,14 +201,20 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     private func upsertOutgoing(_ draft: ComposeDraft) async throws -> OutgoingMessage {
         drafts[draft.id] = draft
         guard let account = try await store.account(id: draft.fromAccountID) else { throw MailDataError.rejected("Choose an account to send from.") }
-        let from = EmailAddress(name: account.displayName.isEmpty ? nil : account.displayName, address: account.emailAddress)
+        let from = try await fromAddress(for: draft, account: account)
         let thread = try await threading(for: draft.mode)
         let attachments = try stage(draft.attachments, for: draft.id)
         var content = OutgoingMessage(
             accountID: account.id, from: from,
             to: draft.to.compactMap(EmailAddress.parse), cc: draft.cc.compactMap(EmailAddress.parse),
-            subject: draft.subject, body: MessageBody(plainText: draft.body), attachments: attachments,
+            bcc: draft.bcc.compactMap(EmailAddress.parse), subject: draft.subject, body: MessageBody(plainText: draft.body), attachments: attachments,
             inReplyTo: thread.inReplyTo, references: thread.references, conversationID: thread.conversation, createdAt: Date())
+        if let id = outgoingIDs[draft.id], let existing = await engine.outbox.message(id),
+           existing.accountID != account.id, existing.status == .draft || existing.status == .failed {
+            // The From moved to another account: the outbox message belongs to the old one.
+            try? await engine.outbox.discardDraft(id)
+            outgoingIDs[draft.id] = nil
+        }
         if let id = outgoingIDs[draft.id], let existing = await engine.outbox.message(id) {
             guard existing.status == .draft || existing.status == .failed else { return existing }
             content.messageIDHeader = existing.messageIDHeader
@@ -214,12 +223,70 @@ public actor LiveMailboxDataSource: MailboxDataSource {
             return try await engine.outbox.saveDraft(updated)
         }
         let created = try await engine.outbox.createDraft(
-            account: account.id, from: from, to: content.to, cc: content.cc, subject: content.subject, body: content.body,
+            account: account.id, from: from, to: content.to, cc: content.cc, bcc: content.bcc, subject: content.subject, body: content.body,
             attachments: attachments, inReplyTo: thread.inReplyTo, references: thread.references, conversationID: thread.conversation)
         outgoingIDs[draft.id] = created.id
         return created
     }
     private var outgoingIDs: [DraftID: OutgoingMessageID] = [:]
+
+    /// The From for a draft: the chosen send-as alias when it's one the account really has
+    /// (Gmail rejects unverified ones), otherwise the primary address.
+    private func fromAddress(for draft: ComposeDraft, account: Account) async throws -> EmailAddress {
+        let primaryName = account.displayName.isEmpty ? nil : account.displayName
+        guard let chosen = draft.fromAddress, account.emailAddress.caseInsensitiveCompare(chosen) != .orderedSame else {
+            return EmailAddress(name: primaryName, address: account.emailAddress)
+        }
+        let identities = try await store.sendIdentities(accountID: account.id)
+        guard let alias = identities.first(where: { $0.matches(chosen) }) else {
+            throw MailDataError.rejected("\(chosen) isn't a send-as address of \(account.emailAddress) anymore. Choose another From address.")
+        }
+        return EmailAddress(name: alias.displayName.isEmpty ? primaryName : alias.displayName, address: alias.address)
+    }
+
+    // MARK: - Identities & contacts
+
+    public func sendIdentities() async -> [SendIdentity] {
+        let stored = (try? await store.sendIdentities()) ?? []
+        // Accounts whose identities haven't been fetched yet still offer their primary address.
+        let covered = Set(stored.map(\.accountID))
+        let missing = ((try? await store.accounts()) ?? []).filter { !covered.contains($0.id) }.map {
+            SendIdentity(accountID: $0.id, address: $0.emailAddress, displayName: $0.displayName, isPrimary: true, isDefault: true)
+        }
+        return stored + missing
+    }
+
+    public func setSignature(_ signature: String?, account: AccountID, address: String) async {
+        try? await store.setSignature(signature, accountID: account, address: address)
+        continuation.yield(.accountsChanged)
+    }
+
+    public func contactSuggestions(_ text: String, limit: Int) async -> [Person] {
+        let hits = (try? await store.contactSuggestions(matching: text, limit: limit)) ?? []
+        return hits.map { Person(name: $0.name, email: $0.address) }
+    }
+
+    // MARK: - Account lifecycle (called by MailEnvironment)
+
+    func accountsChanged() {
+        continuation.yield(.accountsChanged)
+        scheduleChanged()
+    }
+
+    /// Drops in-memory state that refers to a removed account.
+    func forget(account: AccountID, outgoing: [OutgoingMessage]) {
+        let removed = Set(outgoing.map(\.id))
+        for (draft, id) in outgoingIDs where removed.contains(id) {
+            outgoingIDs[draft] = nil
+            drafts[draft] = nil
+        }
+        for (draft, value) in drafts where value.fromAccountID == account { drafts[draft] = nil }
+        for (id, entry) in tracked where entry.keys.contains(where: { $0.account == account }) {
+            tracked[id] = nil
+            for op in entry.outstanding { operationOwner[op] = nil }
+        }
+        completedBatches = completedBatches.filter { !$0.value.keys.contains { $0.account == account } }
+    }
 
     private func threading(for mode: ComposeMode) async throws -> (conversation: ConversationID?, inReplyTo: String?, references: [String]) {
         let key: ConversationKey

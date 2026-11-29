@@ -155,3 +155,36 @@ enum ContactIndex {
         return terms.isEmpty ? nil : terms.joined(separator: " ")
     }
 }
+
+// MARK: - Diagnostics
+
+extension CentralStore {
+    /// Tables holding per-account rows.
+    public static let accountScopedTables = [
+        "account", "folder", "conversation", "message", "conversationFolder", "attachment", "draft", "syncState",
+        "sendIdentity", "contact",
+    ]
+
+    /// How many rows each account-scoped table holds for `accountID`, plus full-text rows
+    /// left without their message or contact (`message_fts:orphans`, `contact_fts:orphans`).
+    /// Lets account removal be verified rather than assumed.
+    public func localRowCounts(accountID: AccountID) async throws -> [String: Int] {
+        try await dbPool.read { db in
+            var result: [String: Int] = [:]
+            for table in Self.accountScopedTables {
+                let column = table == "account" ? "id" : "accountId"
+                result[table] = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table) WHERE \(column) = ?", arguments: [accountID]) ?? 0
+            }
+            result["messageFolder"] = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM messageFolder mf JOIN folder f ON f.id = mf.folderId WHERE f.accountId = ?
+                """, arguments: [accountID]) ?? 0
+            result["message_fts:orphans"] = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM message_fts WHERE rowid NOT IN (SELECT id FROM message)
+                """) ?? 0
+            result["contact_fts:orphans"] = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM contact_fts WHERE rowid NOT IN (SELECT id FROM contact)
+                """) ?? 0
+            return result
+        }
+    }
+}
