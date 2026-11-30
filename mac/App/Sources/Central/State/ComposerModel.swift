@@ -21,6 +21,8 @@ final class ComposerModel: Identifiable {
     var showCc: Bool
     var saveState: SaveState = .unsaved
     var problem: String?
+    /// The snippet picker (⌘J), when open.
+    var snippetPicker: SnippetPickerState?
 
     nonisolated var id: DraftID { draftID }
     private let draftID: DraftID
@@ -100,4 +102,59 @@ final class ComposerModel: Identifiable {
             saveState = .failed
         }
     }
+
+    // MARK: - Snippets
+
+    /// Opens the picker. `target` is the body editor, when it had focus, so the snippet lands
+    /// at the insertion point; otherwise it's appended to the body.
+    func openSnippetPicker(target: NSTextView?) {
+        let editor = target.flatMap { $0.isFieldEditor ? nil : $0 }
+        snippetPicker = SnippetPickerState(target: editor, range: editor?.selectedRange())
+    }
+
+    func closeSnippetPicker() {
+        let target = snippetPicker?.target
+        snippetPicker = nil
+        if let target { target.window?.makeFirstResponder(target) }
+    }
+
+    func moveSnippetCursor(_ delta: Int, count: Int) {
+        guard var picker = snippetPicker, count > 0 else { return }
+        picker.index = min(max(picker.index + delta, 0), count - 1)
+        snippetPicker = picker
+    }
+
+    func insert(_ snippet: Snippet) {
+        let picker = snippetPicker
+        snippetPicker = nil
+        if let target = picker?.target, let range = picker?.range, target.window != nil, target.string == draft.body,
+           NSMaxRange(range) <= (target.string as NSString).length {
+            target.window?.makeFirstResponder(target)
+            target.insertText(snippet.body, replacementRange: range)
+            return
+        }
+        let separator = draft.body.isEmpty || draft.body.hasSuffix("\n") ? "" : "\n"
+        draft.body += separator + snippet.body
+    }
+
+    /// Called after every body edit: expands a trigger the user just finished typing.
+    func expandTrigger(old: String, new: String, snippets: [Snippet]) {
+        guard let expansion = SnippetExpander.expansion(old: old, new: new, snippets: snippets) else { return }
+        let range = expansion.replacementRange(in: new)
+        Task { @MainActor in
+            // Through the text view when possible, so the caret stays put and ⌘Z restores the trigger.
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.isFieldEditor, editor.string == new {
+                editor.insertText(expansion.snippet.body, replacementRange: range)
+            } else if draft.body == new {
+                draft.body = expansion.text
+            }
+        }
+    }
+}
+
+struct SnippetPickerState {
+    var query = ""
+    var index = 0
+    weak var target: NSTextView?
+    var range: NSRange?
 }

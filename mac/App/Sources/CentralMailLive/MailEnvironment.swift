@@ -57,7 +57,7 @@ public final class MailEnvironment: Sendable {
         self.engine = engine
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
-                                          outboxDirectory: outboxFiles)
+                                          outboxDirectory: outboxFiles, clock: clock)
         self.auth = auth
         self.credentials = credentials
         self.session = session
@@ -82,6 +82,7 @@ public final class MailEnvironment: Sendable {
             guard let provider = try? makeProvider(for: account.provider, accountID: account.id) else { continue }
             await register(provider)
         }
+        await data.startScheduling()
         await coordinator.syncAll()
         await coordinator.startPolling()
     }

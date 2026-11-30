@@ -31,6 +31,7 @@ struct HintBar: View {
 
     private var contextKey: String {
         if model.pendingPrefix != nil { return "prefix-\(model.pendingPrefix!)" }
+        if model.schedulePicker != nil { return "picker" }
         if model.composer != nil { return "composer" }
         if model.paletteVisible { return "palette" }
         if model.searchFocused { return "search" }
@@ -44,13 +45,20 @@ struct HintBar: View {
     private var hints: [Hint] {
         if model.pendingPrefix == "g" {
             return [("Go to", [], .chord), ("Inbox", ["i"], .chord), ("Starred", ["s"], .chord), ("Sent", ["t"], .chord),
-                    ("Drafts", ["d"], .chord), ("Archive", ["a"], .chord)]
+                    ("Drafts", ["d"], .chord), ("Archive", ["a"], .chord), ("Snoozed", ["h"], .chord), ("Scheduled", ["l"], .chord)]
         }
         if model.pendingPrefix == "*" {
             return [("Select all", ["a"], .chord), ("Select none", ["n"], .chord)]
         }
+        if model.schedulePicker != nil {
+            return [("Choose", ["return"], .chord), ("Pick", ["1"], .chord), ("Close", ["esc"], .chord)]
+        }
+        if model.isScheduledScope && model.focusedPane != .sidebar && model.composer == nil {
+            return [("Next", ["j"], .chord), ("Edit", ["return"], .chord), ("Cancel send", ["#"], .chord), ("Commands", ["cmd", "k"], .chord)]
+        }
         if model.composer != nil {
-            return [("Send", ["cmd", "return"], .chord), ("Attach", ["shift", "cmd", "a"], .chord), ("Close and keep draft", ["esc"], .chord)]
+            return [("Send", ["cmd", "return"], .chord), ("Send later", ["shift", "cmd", "return"], .chord),
+                    ("Snippet", ["cmd", "j"], .chord), ("Attach", ["shift", "cmd", "a"], .chord), ("Close and keep draft", ["esc"], .chord)]
         }
         if model.paletteVisible {
             return [("Move", ["up", "down"], .chord), ("Run", ["return"], .chord), ("Close", ["esc"], .chord)]
@@ -70,7 +78,7 @@ struct HintBar: View {
         case .sidebar:
             return [("Down", ["j"], .chord), ("Up", ["k"], .chord), ("Open list", ["return"], .chord), ("Next pane", ["tab"], .chord)]
         case .list, .reader:
-            var h: [Hint] = [("Next", ["j"], .chord), ("Archive", ["e"], .chord), ("Reply", ["r"], .chord),
+            var h: [Hint] = [("Next", ["j"], .chord), ("Archive", ["e"], .chord), ("Snooze", ["h"], .chord), ("Reply", ["r"], .chord),
                              ("Star", ["s"], .chord), ("Select", ["x"], .chord), ("Search", ["/"], .chord)]
             if model.canPerform(.loadImages) { h.insert(("Load images", ["shift", "i"], .chord), at: 2) }
             if !model.undoStack.isEmpty { h.append(("Undo", ["z"], .chord)) }

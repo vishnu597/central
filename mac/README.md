@@ -129,7 +129,15 @@ mailbox. Before calling the integration done, check by hand:
 7. **Background behavior.** Check polling (60 s), sleep/wake and network changes on a real machine.
    There is no push relay, so new mail takes up to a minute.
 
-Known gaps (not implemented in this integration): snooze, Outlook categories, server-side drafts
+Snooze, Send later and snippets are local to this Mac. Snooze records live in the store
+(`snooze` table, migration `v_snooze`); the provider only sees an archive on snooze and a move back
+to the inbox (marked unread) on return, both through the operation queue. `SnoozeScheduler` arms one
+timer for the soonest snooze and catches up at launch and on wake. Send later is an outbox message
+with `scheduledSendAt`; it uses the same Message-ID idempotency as any send and goes out only while
+Central is running, online and awake (or at the next launch/wake once due). Snippets are stored in
+user defaults and managed in Settings.
+
+Known gaps (not implemented in this integration): Outlook categories, server-side drafts
 (composer drafts live in the local outbox only and aren't restored after relaunch),
 account removal UI (`MailEnvironment.removeAccount` exists), and the Developer menu,
 which only affects mock data.

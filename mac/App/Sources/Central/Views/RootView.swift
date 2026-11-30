@@ -30,13 +30,19 @@ struct RootView: View {
                             .transition(.opacity)
                     }
                     HStack(spacing: 0) {
-                        if !model.focusMode {
+                        if !model.focusMode && model.isScheduledScope {
+                            ScheduledListView()
+                                .frame(width: listWidth)
+                            PaneDivider(width: widthBinding($listWidth), range: Metrics.listWidth, defaultWidth: 404)
+                        } else if !model.focusMode {
                             ConversationListView()
                                 .frame(width: listWidth)
                                 .transition(.central(edge: .leading, reduceMotion: reduceMotion))
                             PaneDivider(width: widthBinding($listWidth), range: Metrics.listWidth, defaultWidth: 404)
                         }
-                        ReaderView()
+                        Group {
+                            if model.isScheduledScope { ScheduledDetailView() } else { ReaderView() }
+                        }
                             .frame(minWidth: Metrics.readerMinWidth, maxWidth: .infinity)
                     }
                 }
@@ -60,6 +66,12 @@ struct RootView: View {
         .overlay {
             if model.paletteVisible {
                 CommandPaletteView()
+                    .transition(.opacity)
+            }
+        }
+        .overlay {
+            if let picker = model.schedulePicker {
+                SchedulePickerView(picker: picker)
                     .transition(.opacity)
             }
         }

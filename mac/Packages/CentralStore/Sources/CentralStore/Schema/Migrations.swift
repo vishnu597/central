@@ -197,6 +197,23 @@ enum CentralSchema {
                 """)
         }
 
+        // Named rather than numbered so it can't collide with migrations added on other branches.
+        migrator.registerMigration("v_snooze") { db in
+            // Local snooze. Keyed by the provider thread (not the conversation row) so a
+            // conversation that sync drops and re-creates keeps its snooze. `returnedAt` is set
+            // when the snooze fires; the row then keeps the conversation sorted at its return
+            // time until newer mail arrives (see `MailWriter.refreshConversations`).
+            try db.create(table: "snooze") { t in
+                t.belongsTo("account", onDelete: .cascade).notNull()
+                t.column("providerThreadId", .text).notNull()
+                t.column("until", .double).notNull()
+                t.column("snoozedAt", .double).notNull()
+                t.column("returnedAt", .double)
+                t.primaryKey(["accountId", "providerThreadId"])
+            }
+            try db.execute(sql: "CREATE INDEX snooze_on_pending_until ON snooze(until) WHERE returnedAt IS NULL")
+        }
+
         return migrator
     }
 }

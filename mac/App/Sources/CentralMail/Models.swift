@@ -15,6 +15,8 @@ extension Account {
 /// Gmail "Sent Mail" and Outlook "Sent Items" are both `.sent`.
 public enum MailboxRole: String, Sendable, Hashable, Codable {
     case inbox, starred, snoozed, important, sent, drafts, archive, spam, trash
+    /// Messages waiting in the outbox for their "Send later" time (local, not a provider folder).
+    case scheduled
     /// Gmail user label (many-per-conversation).
     case label
     /// Outlook user folder (one-per-message).
@@ -90,10 +92,12 @@ public struct ConversationSummary: Identifiable, Hashable, Sendable {
     public var labelIDs: [String]
     /// The conversation includes a message the user sent.
     public var userReplied: Bool
+    /// Snoozed: when it comes back to the inbox.
+    public var snoozedUntil: Date?
 
     public init(id: ConversationKey, accountID: AccountID, subject: String, snippet: String, participants: [Person], date: Date,
                 messageCount: Int, isUnread: Bool, isStarred: Bool, hasAttachments: Bool, mailboxIDs: Set<String>,
-                labelIDs: [String], userReplied: Bool) {
+                labelIDs: [String], userReplied: Bool, snoozedUntil: Date? = nil) {
         self.id = id
         self.accountID = accountID
         self.subject = subject
@@ -107,6 +111,7 @@ public struct ConversationSummary: Identifiable, Hashable, Sendable {
         self.mailboxIDs = mailboxIDs
         self.labelIDs = labelIDs
         self.userReplied = userReplied
+        self.snoozedUntil = snoozedUntil
     }
 
     public var sender: Person { participants.first ?? Person(name: "Unknown", email: "") }
@@ -202,6 +207,10 @@ public enum MailAction: Sendable, Hashable {
     case addLabel(String)
     case removeLabel(String)
     case markSpam
+    /// Leave the inbox until `until` (archived on the provider), then come back unread.
+    case snooze(until: Date)
+    /// Back to the inbox now, forgetting the snooze.
+    case unsnooze
 
     /// The action that undoes this one.
     public var inverse: MailAction? {
@@ -214,7 +223,8 @@ public enum MailAction: Sendable, Hashable {
         case .setUnread(let v): .setUnread(!v)
         case .addLabel(let l): .removeLabel(l)
         case .removeLabel(let l): .addLabel(l)
-        case .move, .markSpam: nil
+        case .snooze: .unsnooze
+        case .move, .markSpam, .unsnooze: nil
         }
     }
 }
@@ -296,6 +306,9 @@ public struct ComposeDraft: Identifiable, Hashable, Sendable {
 public enum SendState: Sendable, Hashable {
     /// Within the undo-send window; nothing has left the Mac.
     case scheduled(until: Date)
+    /// "Send later": waiting in the outbox until `at`. Sends only while the Mac is awake and
+    /// online with Central running, or at the next launch/wake once due.
+    case scheduledLater(at: Date)
     case sending
     /// Offline; will send on reconnect.
     case queued

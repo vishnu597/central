@@ -38,6 +38,18 @@ enum Formatting {
 
     static func clock(_ date: Date) -> String { time.string(from: date) }
 
+    private static let weekdayTime: DateFormatter = make("EEEjmm")
+
+    /// A future moment (snooze, send later): `Tomorrow at 8:00 AM`, `Sat 9:00 AM`, `Dec 3, 2026 at 8:00 AM`.
+    static func later(_ date: Date, now: Date = .now) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) || cal.isDateInTomorrow(date) { return full.string(from: date) }
+        if let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: date)).day, days < 7 {
+            return weekdayTime.string(from: date)
+        }
+        return full.string(from: date)
+    }
+
     static func bytes(_ count: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }

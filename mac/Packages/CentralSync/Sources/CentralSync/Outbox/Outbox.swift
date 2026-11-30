@@ -198,6 +198,35 @@ public actor Outbox {
         let now = clock.now
         message.status = .queued
         message.sendAt = now.addingTimeInterval(max(0, delay ?? configuration.undoSendDelay))
+        message.scheduledSendAt = nil
+        message.nextAttemptAt = now
+        message.attempts = 0
+        message.failureReason = nil
+        message.updatedAt = now
+        try persistence.saveOutgoingMessage(message)
+        messages[id] = message
+        events.yield(.outgoingChanged(message))
+        signalWork()
+        return message
+    }
+
+    /// "Send later": queues a draft to send at `date`. Same durable path and Message-ID as an
+    /// ordinary send, so a scheduled message can never go out twice; it simply isn't eligible
+    /// until `date`. A message whose time passed while the app wasn't running (or the Mac was
+    /// asleep) is sent at the next `start()`/wake once it is due. Cancel or edit with `cancelSend`.
+    @discardableResult
+    public func schedule(_ id: OutgoingMessageID, at date: Date) throws -> OutgoingMessage {
+        guard isStarted else { throw OutboxError.notStarted }
+        guard let current = messages[id] else { throw OutboxError.messageNotFound(id) }
+        guard current.status == .draft || current.status == .failed else {
+            throw OutboxError.invalidTransition(id, from: current.status)
+        }
+        guard !current.allRecipients.isEmpty else { throw OutboxError.noRecipients }
+        let now = clock.now
+        var message = current
+        message.status = .queued
+        message.sendAt = max(date, now)
+        message.scheduledSendAt = date
         message.nextAttemptAt = now
         message.attempts = 0
         message.failureReason = nil
@@ -218,6 +247,7 @@ public actor Outbox {
         }
         message.status = .draft
         message.sendAt = nil
+        message.scheduledSendAt = nil
         message.nextAttemptAt = nil
         message.updatedAt = clock.now
         try persistence.saveOutgoingMessage(message)
@@ -357,6 +387,12 @@ public actor Outbox {
 
     public func messages(withStatus status: OutgoingStatus) -> [OutgoingMessage] {
         allMessages().filter { $0.status == status }
+    }
+
+    /// Messages waiting for their "Send later" time, soonest first.
+    public func scheduledMessages() -> [OutgoingMessage] {
+        messages.values.filter(\.isScheduled)
+            .sorted { ($0.sendAt ?? .distantPast, $0.createdAt) < ($1.sendAt ?? .distantPast, $1.createdAt) }
     }
 
     // MARK: - Internals

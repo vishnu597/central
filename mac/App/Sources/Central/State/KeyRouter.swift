@@ -57,14 +57,46 @@ final class KeyRouter {
             return false
         }
 
+        if model.schedulePicker != nil {
+            if isEscape { model.closeSchedulePicker(); return true }
+            if isReturn { model.schedulePickerChoose(); return true }
+            // The custom date field takes its own keys.
+            if model.schedulePicker?.isCustom == true { return false }
+            if isUp || event.charactersIgnoringModifiers == "k" { model.schedulePickerMove(-1); return true }
+            if isDown || event.charactersIgnoringModifiers == "j" { model.schedulePickerMove(1); return true }
+            if let ch = event.charactersIgnoringModifiers, let n = Int(ch), n >= 1, n <= (model.schedulePicker?.rowCount ?? 0) {
+                model.schedulePickerChoose(n - 1)
+                return true
+            }
+            return true
+        }
+
         if model.shortcutsVisible {
             if isEscape || event.characters == "?" { model.shortcutsVisible = false; return true }
             return false
         }
 
         if let composer = model.composer {
+            if composer.snippetPicker != nil {
+                let count = model.snippets.library.matching(composer.snippetPicker?.query ?? "").count
+                if isEscape { composer.closeSnippetPicker(); return true }
+                if isUp { composer.moveSnippetCursor(-1, count: count); return true }
+                if isDown { composer.moveSnippetCursor(1, count: count); return true }
+                if isReturn {
+                    let matches = model.snippets.library.matching(composer.snippetPicker?.query ?? "")
+                    let i = composer.snippetPicker?.index ?? 0
+                    if matches.indices.contains(i) { composer.insert(matches[i]) }
+                    return true
+                }
+                return false
+            }
             if isEscape { model.closeComposer(); return true }
+            if isReturn && flags.contains(.command) && flags.contains(.shift) { model.openSendLaterPicker(composer); return true }
             if isReturn && flags.contains(.command) { composer.commitRecipients(); model.send(composer); return true }
+            if flags.contains(.command), event.charactersIgnoringModifiers == "j" {
+                composer.openSnippetPicker(target: window?.firstResponder as? NSTextView)
+                return true
+            }
             return false
         }
 
@@ -92,6 +124,14 @@ final class KeyRouter {
 
         let ch = event.charactersIgnoringModifiers ?? ""
 
+        // The Scheduled mailbox lists outbox messages, not conversations.
+        if model.isScheduledScope, model.focusedPane != .sidebar, model.pendingPrefix == nil {
+            if ch == "j" || isDown { model.moveScheduledCursor(1); return true }
+            if ch == "k" || isUp { model.moveScheduledCursor(-1); return true }
+            if isReturn { if let id = model.scheduledCursorItem?.id { model.editScheduled(id) }; return true }
+            if ch == "#" || code == Key.delete { if let id = model.scheduledCursorItem?.id { model.cancelScheduled(id) }; return true }
+        }
+
         if let prefix = model.pendingPrefix {
             model.endPrefix()
             switch (prefix, ch) {
@@ -100,6 +140,8 @@ final class KeyRouter {
             case ("g", "t"): model.perform(.goSent)
             case ("g", "d"): model.perform(.goDrafts)
             case ("g", "a"): model.perform(.goArchive)
+            case ("g", "h"): model.perform(.goSnoozed)
+            case ("g", "l"): model.perform(.goScheduled)
             case ("*", "a"): model.perform(.selectAll)
             case ("*", "n"): model.perform(.clearSelection)
             default: break
@@ -151,6 +193,8 @@ final class KeyRouter {
         case "?": .showShortcuts
         case "I": .loadImages
         case "o": .open
+        case "h": .snooze
+        case "H": .unsnooze
         default: nil
         }
         if let command {

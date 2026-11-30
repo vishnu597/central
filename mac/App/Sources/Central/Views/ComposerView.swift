@@ -42,6 +42,15 @@ struct ComposerView: View {
         }
         .frame(width: 600, height: 500)
         .raisedSurface(radius: Radius.l)
+        .overlay(alignment: .bottom) {
+            if composer.snippetPicker != nil {
+                SnippetPickerView(composer: composer)
+                    .padding(.bottom, 60)
+            }
+        }
+        .onChange(of: composer.draft.body) { old, new in
+            composer.expandTrigger(old: old, new: new, snippets: model.snippets.snippets)
+        }
         .onAppear { field = composer.draft.to.isEmpty ? .to : .body }
         .onChange(of: field) { old, _ in
             if old == .to || old == .cc { composer.commitRecipients() }
@@ -166,12 +175,21 @@ struct ComposerView: View {
         HStack(spacing: Space.s) {
             Button { composer.commitRecipients(); model.send(composer) } label: {
                 HStack(spacing: 6) {
-                    Text(model.isOnline ? "Send" : "Send later")
+                    Text("Send")
                     KeyCombo(["cmd", "return"], emphasized: true)
                 }
             }
             .buttonStyle(.central(.primary))
             .keyboardShortcut(.return, modifiers: .command)
+            Button { model.openSendLaterPicker(composer) } label: {
+                HStack(spacing: 6) {
+                    Text("Send later")
+                    KeyCombo(["shift", "cmd", "return"])
+                }
+            }
+            .buttonStyle(.central(.quiet))
+            .help(AppModel.scheduledSendCaveat)
+            IconButton(.drafts, label: "Insert snippet", shortcut: ["cmd", "j"]) { composer.openSnippetPicker(target: nil) }
             IconButton(.attachment, label: "Attach files", shortcut: ["shift", "cmd", "a"]) { composer.addAttachments() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             if let problem = composer.problem {

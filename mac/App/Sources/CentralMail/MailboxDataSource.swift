@@ -82,6 +82,16 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     /// can never produce a duplicate send.
     func send(_ draft: ComposeDraft) async
 
+    /// "Send later": hands a draft to the outbox to send at `date`. Idempotent per `DraftID`
+    /// like `send`. Local: it goes out only while Central is running, online and awake (or at
+    /// the next launch/wake after `date`).
+    func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws
+    /// Messages waiting for their "Send later" time, soonest first.
+    func scheduledSends() async -> [OutboxItem]
+    /// Takes a scheduled message back before it sends, returning it as an editable draft
+    /// (`nil` if it already left or isn't known).
+    func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft?
+
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error>
 
     /// A single stream of background events. Call once.
@@ -102,6 +112,12 @@ extension MailboxDataSource {
     }
 
     public func undo(_ operation: OperationID) async -> Bool { false }
+
+    public func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws {
+        throw MailDataError.rejected("Send later isn't available here.")
+    }
+    public func scheduledSends() async -> [OutboxItem] { [] }
+    public func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft? { nil }
 }
 
 /// Signs accounts in. Implemented by the live environment; absent on mock data.
