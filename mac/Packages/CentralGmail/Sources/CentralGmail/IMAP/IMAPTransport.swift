@@ -68,8 +68,12 @@ public final class NetworkIMAPTransport: IMAPTransport, Sendable {
                 connection.start(queue: queue)
                 let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
                 queue.asyncAfter(deadline: .now() + seconds) {
-                    once.run { continuation.resume(throwing: IMAPError.connectionFailed("timed out")) }
-                    connection.cancel()
+                    // Only a connect that never became ready times out. Cancelling unconditionally
+                    // here tore down every healthy IDLE connection `connectTimeout` after it opened.
+                    once.run {
+                        continuation.resume(throwing: IMAPError.connectionFailed("timed out"))
+                        connection.cancel()
+                    }
                 }
             }
         } onCancel: {
