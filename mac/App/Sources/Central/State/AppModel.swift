@@ -100,7 +100,9 @@ final class AppModel {
     var shortcutsVisible = false
     var onboardingVisible: Bool
     /// First key of a two-key sequence (`g`, `*`).
-    var pendingPrefix: String?
+    var pendingPrefix: KeyStroke?
+    /// Every command's effective shortcut: defaults plus the user's overrides.
+    let shortcuts: KeyBindingStore
 
     // Tasks
     @ObservationIgnored private var listToken = UUID()
@@ -121,8 +123,12 @@ final class AppModel {
     /// replace it instead of leaving a stale "Archived · Undo" on screen.
     @ObservationIgnored private var actionToastOperation: OperationID?
 
-    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil, connector: (any AccountConnecting)? = nil) {
+    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil, connector: (any AccountConnecting)? = nil,
+         shortcuts: KeyBindingStore = KeyBindingStore()) {
         self.data = data
+        self.shortcuts = shortcuts
+        assert(Command.allCases.allSatisfy { shortcuts.resolver.definition($0.bindingID) != nil },
+               "Every Command needs an entry in DefaultKeyBindings")
         self.mock = mock
         self.connector = connector
         self.onboardingVisible = !UserDefaults.standard.bool(forKey: "CentralOnboarded")
@@ -629,7 +635,7 @@ final class AppModel {
 
     // MARK: - Two-key sequences
 
-    func beginPrefix(_ key: String) {
+    func beginPrefix(_ key: KeyStroke) {
         pendingPrefix = key
         prefixTask?.cancel()
         prefixTask = Task {

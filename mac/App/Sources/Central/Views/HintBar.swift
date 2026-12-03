@@ -30,7 +30,7 @@ struct HintBar: View {
     }
 
     private var contextKey: String {
-        if model.pendingPrefix != nil { return "prefix-\(model.pendingPrefix!)" }
+        if let prefix = model.pendingPrefix { return "prefix-\(prefix.serialized)" }
         if model.composer != nil { return "composer" }
         if model.paletteVisible { return "palette" }
         if model.searchFocused { return "search" }
@@ -41,13 +41,22 @@ struct HintBar: View {
 
     private typealias Hint = (String, [String], KeyCombo.Style)
 
+    /// A command's hint with its current binding; nil when it's unbound.
+    private func hint(_ label: String, _ command: Command) -> Hint? {
+        guard let b = model.shortcuts.display(command) else { return nil }
+        return (label, b.tokens, b.comboStyle)
+    }
+
     private var hints: [Hint] {
-        if model.pendingPrefix == "g" {
-            return [("Go to", [], .chord), ("Inbox", ["i"], .chord), ("Starred", ["s"], .chord), ("Sent", ["t"], .chord),
-                    ("Drafts", ["d"], .chord), ("Archive", ["a"], .chord)]
-        }
-        if model.pendingPrefix == "*" {
-            return [("Select all", ["a"], .chord), ("Select none", ["n"], .chord)]
+        if let prefix = model.pendingPrefix {
+            let next = model.shortcuts.resolver.continuations(after: prefix).compactMap { entry -> Hint? in
+                guard let command = Command(rawValue: entry.commandID) else { return nil }
+                return (Self.short(command.title), entry.stroke.tokens, .chord)
+            }
+            // "Go to  I Inbox  S Starred …" reads better with a lead-in.
+            let goes = next.count > 0 && model.shortcuts.resolver.continuations(after: prefix)
+                .allSatisfy { Command(rawValue: $0.commandID)?.title.hasPrefix("Go to ") == true }
+            return goes ? [("Go to", [], .chord)] + next : next
         }
         if model.composer != nil {
             return [("Send", ["cmd", "return"], .chord), ("Attach", ["shift", "cmd", "a"], .chord), ("Close and keep draft", ["esc"], .chord)]
@@ -59,24 +68,30 @@ struct HintBar: View {
             return [("Results", ["return"], .chord), ("Remove filter", ["delete"], .chord), ("Clear", ["esc"], .chord)]
         }
         if !model.bulk.isEmpty {
-            return [("Archive", ["e"], .chord), ("Trash", ["#"], .chord), ("Star", ["s"], .chord),
-                    ("Select", ["x"], .chord), ("Clear", ["esc"], .chord)]
+            return [hint("Archive", .archive), hint("Trash", .trash), hint("Star", .toggleStar),
+                    hint("Select", .toggleSelect), hint("Clear", .clearSelection)].compactMap { $0 }
         }
         if model.focusMode {
-            return [("Next", ["j"], .chord), ("Previous", ["k"], .chord), ("Reply", ["r"], .chord),
-                    ("Archive", ["e"], .chord), ("Back to list", ["esc"], .chord)]
+            return [hint("Next", .next), hint("Previous", .previous), hint("Reply", .reply),
+                    hint("Archive", .archive), hint("Back to list", .back)].compactMap { $0 }
         }
         switch model.focusedPane {
         case .sidebar:
-            return [("Down", ["j"], .chord), ("Up", ["k"], .chord), ("Open list", ["return"], .chord), ("Next pane", ["tab"], .chord)]
+            return [hint("Down", .next), hint("Up", .previous), ("Open list", ["return"], .chord),
+                    hint("Next pane", .focusNextPane)].compactMap { $0 }
         case .list, .reader:
-            var h: [Hint] = [("Next", ["j"], .chord), ("Archive", ["e"], .chord), ("Reply", ["r"], .chord),
-                             ("Star", ["s"], .chord), ("Select", ["x"], .chord), ("Search", ["/"], .chord)]
-            if model.canPerform(.loadImages) { h.insert(("Load images", ["shift", "i"], .chord), at: 2) }
-            if !model.undoStack.isEmpty { h.append(("Undo", ["z"], .chord)) }
-            h.append(("Commands", ["cmd", "k"], .chord))
-            return h
+            var h: [Hint?] = [hint("Next", .next), hint("Archive", .archive), hint("Reply", .reply),
+                              hint("Star", .toggleStar), hint("Select", .toggleSelect), hint("Search", .search)]
+            if model.canPerform(.loadImages) { h.insert(hint("Load images", .loadImages), at: 2) }
+            if !model.undoStack.isEmpty { h.append(hint("Undo", .undo)) }
+            h.append(hint("Commands", .palette))
+            return h.compactMap { $0 }
         }
+    }
+
+    /// "Go to Inbox" → "Inbox" after the `g` lead-in.
+    private static func short(_ title: String) -> String {
+        title.hasPrefix("Go to ") ? String(title.dropFirst(6)) : title
     }
 
     @ViewBuilder private var status: some View {
@@ -134,6 +149,10 @@ struct ShortcutsOverlay: View {
                 HStack {
                     Text("Keyboard shortcuts").font(TypeScale.place).foregroundStyle(Palette.ink)
                     Spacer()
+                    HStack(spacing: 5) {
+                        Text("Customize in Settings").font(TypeScale.caption).foregroundStyle(Palette.inkTertiary)
+                        KeyCombo(["cmd", ","])
+                    }
                     IconButton(.close, label: "Close", shortcut: ["esc"]) { model.shortcutsVisible = false }
                 }
                 HStack(alignment: .top, spacing: Space.xxl) {
@@ -142,11 +161,11 @@ struct ShortcutsOverlay: View {
                             ForEach(column, id: \.self) { group in
                                 VStack(alignment: .leading, spacing: Space.s) {
                                     Text(group.rawValue).font(TypeScale.captionStrong).foregroundStyle(Palette.inkTertiary)
-                                    ForEach(Command.allCases.filter { $0.group == group && !$0.keys.isEmpty }) { c in
+                                    ForEach(Command.allCases.filter { $0.group == group && model.shortcuts.display($0) != nil }) { c in
                                         HStack {
                                             Text(c.title).font(TypeScale.callout).foregroundStyle(Palette.ink)
                                             Spacer(minLength: Space.l)
-                                            KeyCombo(c.keys, style: c.keyStyle)
+                                            KeyCombo(model.shortcuts.tokens(c), style: model.shortcuts.style(c))
                                         }
                                     }
                                 }
