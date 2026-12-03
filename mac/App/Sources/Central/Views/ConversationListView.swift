@@ -109,7 +109,7 @@ struct ConversationListView: View {
         } else {
             EmptyState(title: "\(model.scopeTitle) is clear",
                        message: "New mail appears here as it arrives.",
-                       hints: [("New message", ["c"]), ("Go to Archive", ["g", "a"])])
+                       hints: [("New message", model.shortcuts.tokens(.compose)), ("Go to Archive", model.shortcuts.tokens(.goArchive))].filter { !$0.1.isEmpty })
         }
     }
 }
@@ -269,11 +269,11 @@ private struct BulkBar: View {
                 .foregroundStyle(Palette.marigoldInk)
                 .contentTransition(.numericText())
             Spacer(minLength: 0)
-            IconButton(.archive, label: "Archive", shortcut: ["e"]) { model.perform(.archive) }
-            IconButton(.trash, label: "Move to trash", shortcut: ["#"]) { model.perform(.trash) }
-            IconButton(.starred, label: "Star", shortcut: ["s"]) { model.perform(.toggleStar) }
-            IconButton(.markRead, label: "Mark as read or unread", shortcut: ["u"]) { model.perform(.toggleUnread) }
-            IconButton(.close, label: "Clear selection", shortcut: ["esc"]) { model.perform(.clearSelection) }
+            IconButton(.archive, label: "Archive", shortcut: model.shortcuts.tokens(.archive)) { model.perform(.archive) }
+            IconButton(.trash, label: "Move to trash", shortcut: model.shortcuts.tokens(.trash)) { model.perform(.trash) }
+            IconButton(.starred, label: "Star", shortcut: model.shortcuts.tokens(.toggleStar)) { model.perform(.toggleStar) }
+            IconButton(.markRead, label: "Mark as read or unread", shortcut: model.shortcuts.tokens(.toggleUnread)) { model.perform(.toggleUnread) }
+            IconButton(.close, label: "Clear selection", shortcut: model.shortcuts.tokens(.clearSelection)) { model.perform(.clearSelection) }
         }
         .padding(.leading, Space.l)
         .padding(.trailing, Space.s)
