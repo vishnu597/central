@@ -36,6 +36,23 @@ public final class ScriptedMailProvider: MailProviderClient {
         var receipts: [String: SentMessageReceipt] = [:]
         var lookupCount = 0
         var lookupErrors: [MailProviderError] = []
+        var serverDrafts: [String: ServerDraft] = [:]
+        var draftCalls: [DraftCall] = []
+        var draftScript: [SendBehavior] = []
+        var draftCounter = 0
+    }
+
+    /// A draft as the simulated server holds it.
+    public struct ServerDraft: Sendable, Hashable {
+        public var ref: RemoteDraftRef
+        public var content: OutgoingMessage
+    }
+
+    public enum DraftCall: Sendable, Hashable {
+        case create(header: String, revision: Int)
+        case update(draftID: String, revision: Int)
+        case delete(draftID: String)
+        case find(header: String)
     }
 
     private let state = Mutex(State())
@@ -75,6 +92,44 @@ public final class ScriptedMailProvider: MailProviderClient {
 
     public func failNextLookups(_ errors: MailProviderError...) {
         state.withLock { $0.lookupErrors += errors }
+    }
+
+    /// Scripts the next draft saves (create/update): `.fail` rejects, `.deliverThenFail`
+    /// applies the save then loses the response.
+    public func scriptDraftSaves(_ behaviors: SendBehavior...) {
+        state.withLock { $0.draftScript += behaviors }
+    }
+
+    /// Simulates another device editing (`content != nil`) or deleting a server draft.
+    public func editServerDraftElsewhere(_ draftID: String, subject: String? = nil, delete: Bool = false) {
+        state.withLock { state in
+            guard var draft = state.serverDrafts[draftID] else { return }
+            if delete { state.serverDrafts[draftID] = nil; return }
+            state.draftCounter += 1
+            if let subject { draft.content.subject = subject }
+            draft.ref.version = "v\(state.draftCounter)"
+            draft.ref.messageID = "dm\(state.draftCounter)"
+            state.serverDrafts[draftID] = draft
+        }
+    }
+
+    public var serverDrafts: [ServerDraft] {
+        state.withLock { $0.serverDrafts.values.sorted { $0.ref.draftID < $1.ref.draftID } }
+    }
+    public var draftCalls: [DraftCall] { state.withLock { $0.draftCalls } }
+
+    /// The server's copy as `RemoteDraft` (what a provider's `draft(id:)` would return).
+    public func remoteDraft(_ draftID: String) -> RemoteDraft? {
+        state.withLock { state in
+            state.serverDrafts[draftID].map { draft in
+                let c = draft.content
+                return RemoteDraft(ref: draft.ref, message: RemoteMessage(
+                    providerMessageId: draft.ref.messageID, providerThreadId: c.conversationID?.rawValue ?? draft.ref.draftID,
+                    rfc822MessageId: draft.ref.messageIDHeader, inReplyTo: c.inReplyTo, references: c.references, from: c.from,
+                    to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, bodyText: c.body.plainText, bodyHTML: c.body.html,
+                    internalDate: Date(), isDraft: true))
+            }
+        }
     }
 
     // MARK: Observations
@@ -150,6 +205,46 @@ public final class ScriptedMailProvider: MailProviderClient {
             state.lookupCount += 1
             if !state.lookupErrors.isEmpty { throw state.lookupErrors.removeFirst() }
             return state.receipts[messageIDHeader]
+        }
+    }
+
+    // MARK: Server drafts
+
+    public func saveDraft(_ message: OutgoingMessage, replacing existing: RemoteDraftRef?) async throws -> RemoteDraftRef {
+        try state.withLock { state in
+            let header = message.draftMessageIDHeader
+            if let existing {
+                state.draftCalls.append(.update(draftID: existing.draftID, revision: message.revision))
+            } else {
+                state.draftCalls.append(.create(header: header, revision: message.revision))
+            }
+            let behavior = state.draftScript.isEmpty ? SendBehavior.succeed : state.draftScript.removeFirst()
+            if case .fail(let error) = behavior { throw error }
+            if let existing, state.serverDrafts[existing.draftID] == nil { throw MailProviderError.notFound }
+            state.draftCounter += 1
+            let draftID = existing?.draftID ?? "d\(state.draftCounter)"
+            let ref = RemoteDraftRef(draftID: draftID, messageID: "dm\(state.draftCounter)", conversationID: message.conversationID,
+                                     version: "v\(state.draftCounter)", messageIDHeader: header)
+            state.serverDrafts[draftID] = ServerDraft(ref: ref, content: message)
+            switch behavior {
+            case .deliverThenFail(let error): throw error
+            case .deliverThenHang: throw MailProviderError.timedOut
+            default: return ref
+            }
+        }
+    }
+
+    public func deleteDraft(_ draftID: String, account: AccountID) async throws {
+        try state.withLock { state in
+            state.draftCalls.append(.delete(draftID: draftID))
+            guard state.serverDrafts.removeValue(forKey: draftID) != nil else { throw MailProviderError.notFound }
+        }
+    }
+
+    public func findDraft(messageIDHeader: String, account: AccountID) async throws -> RemoteDraftRef? {
+        state.withLock { state in
+            state.draftCalls.append(.find(header: messageIDHeader))
+            return state.serverDrafts.values.first { $0.ref.messageIDHeader == messageIDHeader }?.ref
         }
     }
 }

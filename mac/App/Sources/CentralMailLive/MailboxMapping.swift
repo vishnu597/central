@@ -151,6 +151,17 @@ enum MailboxMapping {
         case .sending: return .sending
         case .sent: return .sent
         case .failed: return .failed(reason: message.failureReason ?? message.lastError ?? "The message couldn't be sent.")
+        case .discarded: return .failed(reason: "Discarded")
+        }
+    }
+
+    static func draftSyncState(_ message: OutgoingMessage) -> DraftSyncState {
+        guard let sync = message.serverDraft else { return .savedLocally }
+        switch sync.status {
+        case .pending: return .savedLocally
+        case .syncing: return .syncing
+        case .synced: return message.hasUnsyncedEdits ? .savedLocally : .synced
+        case .failed: return .failed(reason: sync.lastError ?? "The server didn't accept the draft.")
         }
     }
 

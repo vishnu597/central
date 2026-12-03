@@ -11,7 +11,7 @@ UI-framework-free: SwiftUI/AppKit only consume it.
 
 ```
 swift build
-swift test      # 58 tests, deterministic (ManualClock, scripted provider)
+swift test      # 79 tests, deterministic (ManualClock, scripted provider)
 ```
 
 ## Products
@@ -124,6 +124,13 @@ bounded in-memory `UndoStack`; `engine.send` pushes an undo-send entry.
     └──── edit ─── failed ◀──── permanent / attempts exhausted ─┘
 ```
 
+- **Server drafts:** each draft's latest revision is uploaded to the provider (`saveDraft`)
+  after `draftUploadDelay`. Saves inside the window coalesce. The first upload creates the
+  draft, and later ones update the returned id. Creates are write-ahead and verified with
+  `findDraft` after a crash or timeout. Sent and discarded drafts have their server copy
+  deleted (send, then delete; discarded records stay as tombstones until then).
+  `reconcileServerDrafts` applies the last-writer rules for drafts edited on another device
+  (see `mac/README.md`).
 - **Drafts are never silently lost:** every create/autosave is persisted (with a
   `revision` counter); failed messages keep their content and become drafts again on edit.
 - **Idempotent sends:** each message gets one client-generated RFC 5322 `Message-ID` for
