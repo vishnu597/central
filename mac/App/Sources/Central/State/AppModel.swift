@@ -46,6 +46,8 @@ final class AppModel {
     var accounts: [Account] = []
     var mailboxes: [Mailbox] = []
     var syncProgress: [AccountID: SyncProgress] = [:]
+    /// Semantic search indexing (background, non-blocking). nil until the index reports.
+    var searchIndexProgress: SearchIndexProgress?
     var isOnline = true
     var collapsedAccounts: Set<AccountID> = []
     /// Accounts whose rarely used mailboxes (Spam, Trash …) are revealed.
@@ -289,6 +291,12 @@ final class AppModel {
         let all = syncProgress.values
         guard !all.isEmpty, all.contains(where: { !$0.isComplete }) else { return nil }
         return SyncProgress(accountID: AccountID("all"), indexed: all.reduce(0) { $0 + $1.indexed }, total: all.reduce(0) { $0 + $1.total })
+    }
+
+    /// Semantic indexing still in progress (nil when caught up or unavailable).
+    var searchIndexing: SearchIndexProgress? {
+        guard let p = searchIndexProgress, p.total > 0, !p.isComplete else { return nil }
+        return p
     }
 
     var waitingChanges: Int {
@@ -735,14 +743,24 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             let clock = ContinuousClock()
             let start = clock.now
-            let results = await data.search(query, in: nil)
-            guard !Task.isCancelled else { return }
-            searchElapsed = start.duration(to: clock.now)
-            searchResults = results
-            bulk.removeAll()
-            setCursor(results.first?.id)
-            // After this frame commits, the results are on screen.
-            DispatchQueue.main.async { [searchInterval] in searchInterval.end() }
+            var first = true
+            for await results in data.searchUpdates(query, in: nil) {
+                guard !Task.isCancelled else { return }
+                if first {
+                    first = false
+                    searchElapsed = start.duration(to: clock.now)
+                    searchResults = results
+                    bulk.removeAll()
+                    setCursor(results.first?.id)
+                    // After this frame commits, the first results are on screen.
+                    DispatchQueue.main.async { [searchInterval] in searchInterval.end() }
+                } else {
+                    // Later updates only append below what's shown (the data source keeps the
+                    // prefix), so the cursor and any selection stay where they are.
+                    searchResults = results
+                    if cursorID == nil { setCursor(results.first?.id) }
+                }
+            }
         }
     }
 
@@ -938,6 +956,8 @@ final class AppModel {
             }
         case .sync(let p):
             syncProgress[p.accountID] = p
+        case .searchIndex(let p):
+            searchIndexProgress = p
         case .connectivity(let online):
             withMotion(.quick) { isOnline = online }
             if online {

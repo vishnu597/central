@@ -2,10 +2,16 @@ import CentralCore
 // Seeds a store with synthetic mail and measures search / conversation-fetch latency.
 //
 //   swift run -c release CentralStoreBenchmark [messageCount] [iterations]
+//   swift run -c release CentralStoreBenchmark semantic [vectorCount]
 //
 // Defaults: 100_000 messages, 50 iterations per query.
 import CentralStore
 import Foundation
+
+if CommandLine.arguments.dropFirst().first == "semantic" {
+    runSemanticBenchmark(vectorCount: CommandLine.arguments.dropFirst(2).first.flatMap { Int($0) } ?? 100_000)
+    exit(0)
+}
 
 // MARK: - Deterministic RNG
 
