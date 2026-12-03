@@ -103,7 +103,8 @@ private func outgoing() throws -> RFC5322Message {
 @Test func retryBudgetIsBoundedAnd403QuotaLimitsAreRetried() async throws {
     let server = MockServer { _ in .json(#"{"error":{"message":"Slow down","errors":[{"reason":"userRateLimitExceeded"}]}}"#, status: 403) }
     let client = server.client(retryPolicy: .init(maximumRetries: 2))
-    await #expect(throws: GmailError.http(status: 403, message: "Slow down", retryAfter: nil)) { try await client.profile() }
+    // Normalized to 429 so the provider maps it to a transient (retry later) failure.
+    await #expect(throws: GmailError.http(status: 429, message: "Slow down", retryAfter: nil)) { try await client.profile() }
     #expect(server.requests.count == 3)
 }
 
@@ -145,4 +146,60 @@ private func outgoing() throws -> RFC5322Message {
     do { _ = try await task.value; Issue.record("Cancelled request unexpectedly succeeded") }
     catch let error as URLError { #expect(error.code == .cancelled) }
     catch is CancellationError { }
+}
+
+@Test func quotaExceededWithoutReasonIsThrottlingNotPermanent() async throws {
+    let body = #"{"error":{"code":403,"message":"Quota exceeded for quota metric 'Queries' and limit 'Queries per minute per user' of service 'gmail.googleapis.com'","status":"PERMISSION_DENIED"}}"#
+    let server = MockServer { _ in .json(body, status: 403) }
+    let client = server.client(retryPolicy: .init(maximumRetries: 1))
+    do { _ = try await client.profile(); Issue.record("expected a throttling error") }
+    catch {
+        guard case .transient = GmailMailProvider.providerError(error) else { Issue.record("mapped to \(GmailMailProvider.providerError(error))"); return }
+    }
+    #expect(server.requests.count == 2)
+}
+
+@Test func pacerSpacesRequestsAndHonorsPause() async throws {
+    let pacer = GmailRequestPacer(requestsPerSecond: 20, burst: 2, interactiveReserve: 0)
+    let clock = ContinuousClock()
+    let paced = try await clock.measure { for _ in 0..<6 { try await pacer.acquire() } }
+    #expect(paced >= .milliseconds(180)) // 2 from the burst, then 4 at 50 ms each.
+    await pacer.pause(for: 0.3)
+    let paused = try await clock.measure { try await pacer.acquire() }
+    #expect(paused >= .milliseconds(280))
+}
+
+@Test func pacerAdaptsToThrottlingAndRecovers() async throws {
+    let pacer = GmailRequestPacer(requestsPerSecond: 4, minimumRate: 1, maximumRate: 5, minimumPause: 0, successesPerStep: 2)
+    await pacer.throttled(pause: 0)
+    #expect(await pacer.rate == 2)
+    await pacer.throttled(pause: 0)
+    await pacer.throttled(pause: 0)
+    #expect(await pacer.rate == 1) // never below the floor
+    // Several in-flight requests throttled at once halve the rate only once.
+    let burst = GmailRequestPacer(requestsPerSecond: 4, minimumRate: 1, minimumPause: 5)
+    for _ in 0..<3 { await burst.throttled(pause: 1) }
+    #expect(await burst.rate == 2)
+    for _ in 0..<4 { await pacer.succeeded() }
+    #expect(await pacer.rate == 1.5)
+}
+
+@Test func backgroundWorkLeavesTokensForInteractiveRequests() async throws {
+    let pacer = GmailRequestPacer(requestsPerSecond: 1, burst: 4, interactiveReserve: 3)
+    let clock = ContinuousClock()
+    // Background takes the one token above the reserve...
+    try await GmailRequestPacer.$isBackground.withValue(true) { try await pacer.acquire() }
+    // ...and interactive requests still get the reserved three immediately.
+    let interactive = try await clock.measure { for _ in 0..<3 { try await pacer.acquire() } }
+    #expect(interactive < .milliseconds(100))
+}
+
+@Test func throttledDraftsAndSendsAreRetriedBecauseGmailRejectedThem() async throws {
+    let count = RequestCount()
+    let server = MockServer { _ in
+        count.next() == 1 ? .json(#"{"error":{"message":"Quota exceeded","errors":[{"reason":"rateLimitExceeded"}]}}"#, status: 403)
+                          : .json(#"{"id":"d1","message":{"id":"m1","threadId":"t1"}}"#)
+    }
+    _ = try await server.client().createDraft(try outgoing())
+    #expect(server.requests.count == 2)
 }

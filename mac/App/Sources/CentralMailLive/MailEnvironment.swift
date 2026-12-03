@@ -167,7 +167,7 @@ public final class MailEnvironment: Sendable {
     public func makeProvider(for kind: ProviderKind, accountID: AccountID, tokens: any AccessTokenProvider) throws -> any MailProvider {
         switch kind {
         case .gmail:
-            let client = if let gmailBaseURL { GmailClient(accountID: accountID, tokenProvider: tokens, session: session, baseURL: gmailBaseURL) }
+            let client = if let gmailBaseURL { GmailClient(accountID: accountID, tokenProvider: tokens, session: session, baseURL: gmailBaseURL, pacer: .unpaced) }
                          else { GmailClient(accountID: accountID, tokenProvider: tokens, session: session) }
             return GmailMailProvider(client: client)
         case .outlook:

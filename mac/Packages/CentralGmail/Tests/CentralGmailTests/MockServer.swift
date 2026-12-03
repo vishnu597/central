@@ -45,7 +45,7 @@ final class MockServer: @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockProtocol.self]
         return GmailClient(accountID: "account-a", tokenProvider: tokens, session: URLSession(configuration: config),
-                           baseURL: URL(string: "https://\(host)/gmail/v1/users/me")!, retryPolicy: retryPolicy, sleep: sleep)
+                           baseURL: URL(string: "https://\(host)/gmail/v1/users/me")!, retryPolicy: retryPolicy, pacer: .unpaced, sleep: sleep)
     }
 }
 

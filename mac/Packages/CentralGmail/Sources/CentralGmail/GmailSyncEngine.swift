@@ -41,7 +41,7 @@ public struct GmailSyncEngine: Sendable {
     public let client: GmailClient
     public let pageSize: Int
     public let parallelFetches: Int
-    public init(client: GmailClient, pageSize: Int = 50, parallelFetches: Int = 6) {
+    public init(client: GmailClient, pageSize: Int = 50, parallelFetches: Int = 4) {
         self.client = client; self.pageSize = min(500, max(1, pageSize)); self.parallelFetches = min(20, max(1, parallelFetches))
     }
 
@@ -55,19 +55,29 @@ public struct GmailSyncEngine: Sendable {
             } catch GmailError.historyExpired { try await receive(.historyExpired) }
         }
         // Capture the baseline before listing; replay changes that occur during a long backfill.
-        let baseline = try await client.profile().historyID
+        let profile = try await client.profile()
+        let baseline = profile.historyID
         try await receive(.snapshotStarted)
+        // One running count across both phases, against the whole mailbox (the backfill lists
+        // spam and trash too), so progress only moves forward and ends at the real total.
+        let mailboxTotal = profile.messagesTotal
+        var fetched = Set<String>(), processed = 0
         let inbox = try await client.listMessages(labelIDs: ["INBOX"], pageSize: pageSize)
         let first = try await fetch(inbox.items.map(\.id))
-        try await receive(.upsert(messages: first.messages, phase: .inbox, processed: first.messages.count, estimatedTotal: inbox.estimatedTotal))
+        fetched.formUnion(inbox.items.map(\.id))
+        processed += first.messages.count
+        try await receive(.upsert(messages: first.messages, phase: .inbox, processed: processed, estimatedTotal: mailboxTotal ?? inbox.estimatedTotal))
         if !first.deleted.isEmpty { try await receive(.deleted(messageIDs: first.deleted)) }
-        var pageToken: String?, processed = 0
+        var pageToken: String?
         repeat {
             try Task.checkCancellation()
             let page = try await client.listMessages(pageToken: pageToken, pageSize: pageSize, includeSpamTrash: true)
-            let batch = try await fetch(page.items.map(\.id))
+            // The inbox page was fetched (and marked seen for the sweep) above; don't spend quota on it twice.
+            let ids = page.items.map(\.id).filter { !fetched.contains($0) }
+            fetched.formUnion(ids)
+            let batch = try await fetch(ids)
             processed += batch.messages.count
-            try await receive(.upsert(messages: batch.messages, phase: .backfill, processed: processed, estimatedTotal: page.estimatedTotal))
+            try await receive(.upsert(messages: batch.messages, phase: .backfill, processed: processed, estimatedTotal: mailboxTotal ?? page.estimatedTotal))
             if !batch.deleted.isEmpty { try await receive(.deleted(messageIDs: batch.deleted)) }
             pageToken = page.nextPageToken
         } while pageToken != nil
