@@ -17,12 +17,28 @@ import Synchronization
 ///                                               ▲
 ///                         MailSyncCoordinator ──┘ (folders, sync(from:), sweep, overlay)
 /// ```
+public enum MailEnvironmentError: Error, Sendable, LocalizedError, Equatable {
+    case accountNotFound
+    case differentAccount(expected: String, signedIn: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .accountNotFound: "That account is no longer connected."
+        case .differentAccount(let expected, let signedIn):
+            "You signed in as \(signedIn). To reconnect, sign in as \(expected)."
+        }
+    }
+}
+
 public final class MailEnvironment: Sendable {
     public let store: CentralStore
     public let engine: SyncEngine
     public let router: MailProviderRouter
     public let coordinator: MailSyncCoordinator
     public let data: LiveMailboxDataSource
+    /// Background on-device embedding of messages for semantic search. nil when this Mac has
+    /// no usable NaturalLanguage model; keyword search works either way.
+    public let indexer: SemanticIndexer?
     public let auth: AuthConfiguration
     /// Gmail IMAP IDLE push hints; `nil` when disabled (tests, `CentralDisableIMAPIdle`).
     public let push: GmailPushHints?
@@ -31,6 +47,7 @@ public final class MailEnvironment: Sendable {
     private let gmailBaseURL: URL?
     private let graphBaseURL: URL?
     private let tokenClients: Mutex<[ProviderKind: OAuthClient]> = Mutex([:])
+    private let outboxDirectory: URL
 
     /// Opens (or creates) everything under `directory`. Does file and database I/O, so
     /// call it off the main thread.
@@ -41,7 +58,10 @@ public final class MailEnvironment: Sendable {
                 pollingPolicy: PollingPolicy = PollingPolicy(),
                 imapTransport: GmailPushHints.TransportFactory? = nil,
                 clock: any SyncClock = SystemClock(),
-                queueConfiguration: MailboxOperationQueue.Configuration = .init()) throws {
+                queueConfiguration: MailboxOperationQueue.Configuration = .init(),
+                outboxConfiguration: Outbox.Configuration = .init(),
+                draftReconcileDelay: Duration = .seconds(3),
+                semanticEmbedder: (any TextEmbedder)? = NLTextEmbedder.automatic()) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
@@ -53,6 +73,7 @@ public final class MailEnvironment: Sendable {
         let engine = SyncEngine.make(
             persistence: persistence, local: StoreLocalMailbox(store: store), provider: router,
             reachability: reachability, lifecycle: lifecycle, clock: clock, queueConfiguration: queueConfiguration,
+            outboxConfiguration: outboxConfiguration,
             recovery: { reason in
                 guard let (coordinator, push) = recoveryTarget.withLock({ $0 }) else { return }
                 if reason == .didWake || reason == .reconnected { await push?.reconnectAll() }
@@ -63,12 +84,16 @@ public final class MailEnvironment: Sendable {
         recoveryTarget.withLock { $0 = (coordinator, push) }
         self.push = push
         let outboxFiles = directory.appendingPathComponent("Outbox", isDirectory: true)
+        let indexer = semanticEmbedder.map { SemanticIndexer(index: SemanticIndex(store: store, embedder: $0)) }
+        self.indexer = indexer
         self.store = store
         self.router = router
         self.engine = engine
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
-                                          outboxDirectory: outboxFiles)
+                                          outboxDirectory: outboxFiles, indexer: indexer,
+                                          draftReconcileDelay: draftReconcileDelay)
+        self.outboxDirectory = outboxFiles
         self.auth = auth
         self.credentials = credentials
         self.session = session
@@ -93,20 +118,28 @@ public final class MailEnvironment: Sendable {
         // `authenticationRequired`, which suspended that account's sends and mailbox actions
         // for the rest of the session.
         var accounts: [Account] = []
+        var registered: [any MailProvider] = []
         for account in (try? await store.accounts()) ?? [] {
             guard let provider = try? makeProvider(for: account.provider, accountID: account.id) else { continue }
             await register(provider)
+            registered.append(provider)
             accounts.append(account)
         }
         try? await engine.start()
         for account in accounts {
             if let tokens = tokenClient(for: account.provider) { await startPush(for: account, tokens: tokens) }
         }
+        await indexer?.schedule()
         await coordinator.syncAll()
         await coordinator.startPolling()
+        // Aliases and signatures change rarely; refresh them once per launch, off the sync path.
+        Task.detached(priority: .utility) { [self] in
+            for provider in registered { await refreshIdentities(provider) }
+        }
     }
 
     public func stop() async {
+        await indexer?.stop()
         await push?.stopAll()
         await coordinator.stop()
         await engine.stop()
@@ -162,17 +195,21 @@ public final class MailEnvironment: Sendable {
                 try? await credentials.delete(accountID: accountID.rawValue)
             }
             let restored = tokens.map { try? makeProvider(for: kind, accountID: match.id, tokens: $0) } ?? nil
-            if let provider = restored ?? (try? makeProvider(for: kind, accountID: match.id)) { await register(provider) }
+            let rekeyed = restored ?? (try? makeProvider(for: kind, accountID: match.id))
+            if let rekeyed { await register(rekeyed) }
             await engine.credentialsRestored(for: match.id)
             await coordinator.syncNow(match.id)
             if let tokens = tokens ?? tokenClient(for: kind) { await startPush(for: match, tokens: tokens) }
+            if let rekeyed { await refreshIdentities(rekeyed) }
             return match
         }
+        await engine.allowAccount(accountID)
         let account = try await store.addAccount(Account(
             id: accountID, provider: kind, emailAddress: profile.emailAddress, displayName: profile.displayName ?? "",
-            aliases: profile.aliases, sortOrder: existing.count))
+            aliases: profile.aliases, sortOrder: (existing.map(\.sortOrder).max() ?? -1) + 1))
         await register(provider)
         await coordinator.syncNow(account.id)
+        await refreshIdentities(provider)
         if let tokens = tokens ?? tokenClient(for: kind) { await startPush(for: account, tokens: tokens) }
         return account
     }
@@ -184,12 +221,68 @@ public final class MailEnvironment: Sendable {
         await coordinator.setAppActive(isActive)
     }
 
+    /// Reconnects an account whose credentials expired or were revoked. `signedInAs` holds the
+    /// fresh credentials from the browser sign-in; they must belong to the same address, or
+    /// they're discarded and nothing changes.
+    public func reconnectAccount(_ id: AccountID, signedInAs temporary: AccountID,
+                                 tokens: (any AccessTokenProvider)? = nil) async throws -> Account {
+        guard let account = try await store.account(id: id) else { throw MailEnvironmentError.accountNotFound }
+        do {
+            let probe: any MailProvider = if let tokens { try makeProvider(for: account.provider, accountID: temporary, tokens: tokens) }
+                                          else { try makeProvider(for: account.provider, accountID: temporary) }
+            let profile = try await probe.accountProfile()
+            guard profile.emailAddress.caseInsensitiveCompare(account.emailAddress) == .orderedSame else {
+                throw MailEnvironmentError.differentAccount(expected: account.emailAddress, signedIn: profile.emailAddress)
+            }
+        } catch {
+            try? await credentials.delete(accountID: temporary.rawValue)
+            throw error
+        }
+        return try await addAccount(kind: account.provider, signedInAs: temporary, tokens: tokens)
+    }
+
+    /// Removes an account and everything Central kept for it: store rows (mail, folders,
+    /// FTS rows, attachments, sync cursors, identities, contacts), cached files, queued
+    /// mailbox changes, outbox messages and their staged attachments, and its Keychain
+    /// credentials (revoking the grant with the provider when possible). Other accounts
+    /// are untouched.
     public func removeAccount(_ id: AccountID) async throws {
         await push?.stop(id)
         await coordinator.remove(account: id)
         await router.remove(account: id)
+        let outgoing = try await engine.removeAccount(id)
+        await data.forget(account: id, outgoing: outgoing)
+        for message in outgoing {
+            for directory in Set(message.attachments.map { $0.fileURL.deletingLastPathComponent() })
+            where directory.path.hasPrefix(outboxDirectory.path) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+        let kind = try await store.account(id: id)?.provider
         try await store.removeAccount(id: id)
-        try? await credentials.delete(accountID: id.rawValue)
+        // Vectors went with the messages (cascade); drop them from memory too.
+        try? await indexer?.index.reload()
+        // Revocation is best effort (it needs the network); the Keychain item goes regardless.
+        if let kind, let client = tokenClient(for: kind) { try? await client.disconnect(accountID: id, revoke: true) }
+        try await credentials.delete(accountID: id.rawValue)
+        await data.accountsChanged()
+    }
+
+    private func refreshIdentities(_ provider: any MailProvider) async {
+        guard let account = try? await store.account(id: provider.accountID) else { return }
+        var identities = (try? await provider.sendAsIdentities()) ?? []
+        if identities.isEmpty {
+            // Outlook (and Gmail if the call failed): the primary address only, unless we already
+            // have Gmail's list from an earlier refresh.
+            if account.provider == .gmail, let stored = try? await store.sendIdentities(accountID: account.id), !stored.isEmpty { return }
+            identities = [SendIdentity(accountID: account.id, address: account.emailAddress, displayName: account.displayName,
+                                       isPrimary: true, isDefault: true)]
+        } else if !identities.contains(where: { $0.isPrimary }) {
+            identities.insert(SendIdentity(accountID: account.id, address: account.emailAddress, displayName: account.displayName,
+                                           isPrimary: true), at: 0)
+        }
+        try? await store.replaceSendIdentities(identities, accountID: account.id)
+        await data.accountsChanged()
     }
 
     /// Starts Gmail IDLE for the account when enabled. Grants that report scopes without

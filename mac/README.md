@@ -16,7 +16,7 @@ composes them.
 | [`CentralAuth`](Packages/CentralAuth) | OAuth 2.0 + PKCE for public native clients (`OAuthClient`, which conforms to `AccessTokenProvider`), Google and Microsoft configurations, the browser sign-in (`WebAuthenticationSession`), and Keychain credential storage. |
 | [`CentralGmail`](Packages/CentralGmail) | Gmail REST client, MIME parsing/building, history-based sync and push hints. `GmailMailProvider` conforms to `MailProvider`. Gmail wire DTOs use a `Gmail` prefix and stay package-specific. |
 | [`CentralOutlook`](Packages/CentralOutlook) | Microsoft Graph client: per-folder delta sync, mutations, send coordination. `OutlookMailProvider` conforms to `MailProvider` and gets its tokens from `AccessTokenProvider` (CentralAuth's Microsoft configuration). Graph DTOs use a `Graph` prefix. |
-| [`CentralStore`](Packages/CentralStore) | GRDB/SQLite store: accounts, folders/labels, conversations, messages, attachments cache, sync cursors, and FTS5 search. Applies a `SyncBatch` and its cursor in one transaction, sweeps snapshot leftovers, and derives `ConversationState` for the sync engine. |
+| [`CentralStore`](Packages/CentralStore) | GRDB/SQLite store: accounts, folders/labels, conversations, messages, attachments cache, sync cursors, FTS5 search, and on-device semantic search (NaturalLanguage embeddings, background `SemanticIndexer`). Applies a `SyncBatch` and its cursor in one transaction, sweeps snapshot leftovers, and derives `ConversationState` for the sync engine. |
 | [`CentralSync`](Packages/CentralSync) | The durable optimistic operation queue (coalescing, retry/backoff, conflict resolution), outbox (idempotent sends, undo send), undo stack, connectivity/lifecycle handling, and `MailProviderRouter`. The router adapts any `MailProvider` to the engine's `MailProviderClient` and routes each call by account. |
 | [`CentralDesign`](Packages/CentralDesign) | Design tokens and shared SwiftUI components. |
 | [`App`](App) | `CentralMail` holds the UI models and the `MailboxDataSource`/`AccountConnecting` seams, plus the mock. `CentralMailLive` is the composition layer. `Central` is the SwiftUI app. |
@@ -51,6 +51,7 @@ UI (main actor)
  └─ AppModel ──▶ MailboxDataSource
                   └─ LiveMailboxDataSource (actor)
                        ├─ reads ──────────▶ CentralStore (keyset-paged lists, FTS5 search, cached bodies)
+                       ├─ search ─────────▶ keyword results now, semantic matches appended below (SemanticIndex)
                        ├─ actions/undo ───▶ SyncEngine ─ queue ─▶ StoreLocalMailbox (optimistic apply)
                        │                               └───────▶ MailProviderRouter ─▶ Gmail/Outlook MailProvider
                        ├─ send ───────────▶ SyncEngine ─ outbox ─▶ MailProviderRouter
@@ -64,8 +65,10 @@ GmailPushHints (actor): one GmailIdleWatcher per Gmail account (IMAP IDLE on INB
    → EXISTS/EXPUNGE/FETCH → debounced 400 ms → coordinator.pushHint → the same sync as above
 ```
 
-- **Delivery latency.** New Gmail mail usually shows up within 1–2 s (target: 1–5 s). IMAP IDLE reports
-  the change, and the coordinator runs its normal history sync. IMAP never fetches content. Triggers for
+- **Delivery latency.** New Gmail mail shows up about 1 s after Gmail reports it over IMAP IDLE (400 ms
+  debounce plus one history pass of 0.4–0.7 s). On a real account Gmail took 9–12 s from receiving a
+  message to sending `EXISTS`, so end to end was 10–13 s (target: 1–5 s). IMAP IDLE reports the change,
+  and the coordinator runs its normal history sync. IMAP never fetches content. Triggers for
   one account coalesce: a trigger that lands mid-sync queues at most one follow-up pass.
 - **Polling (`PollingPolicy`).** Gmail history and Outlook delta poll every 20 s while the app is active
   (`defaults write studio.central.mac CentralPollingInterval 15`–`30`). Accounts with a live IDLE
@@ -78,9 +81,42 @@ GmailPushHints (actor): one GmailIdleWatcher per Gmail account (IMAP IDLE on INB
   `gmail-idle`). Signing in to that Gmail account again from onboarding grants the scope and starts
   IDLE. `defaults write studio.central.mac CentralDisableIMAPIdle -bool YES` turns IDLE off.
 
+- **Semantic search.** `MailEnvironment` creates a `SemanticIndexer` when a NaturalLanguage model is on the Mac. It indexes at background priority at launch and after every store change, and its progress shows in the sidebar footer and hint bar ("Indexing for search"). `MailboxDataSource.searchUpdates` streams keyword results first, then the same list with meaning-based matches appended; `AppModel` never moves rows already shown. No mail text leaves the machine.
 - **Threading.** `LiveLaunch.make()` returns a data source and a connector right away. It opens the store, the sync database and the engine in a detached task. All store, network and sync work runs on actors or GRDB's pools. Only the browser sign-in sheet runs on the main actor.
 - **Mock.** `MockMailboxDataSource` stays behind the same protocol. The app uses it with `-CentralMockData YES`, and automatically for `-CentralScene`/`-CentralSnapshot`, so demo scenes and window snapshots don't change.
 - **Sign-in.** Onboarding calls `LiveAccountConnector.connect(_:)`. That runs the CentralAuth browser flow under a fresh account ID, then `MailEnvironment.addAccount`. `addAccount` reads the provider profile, stores the account (or re-keys credentials onto an existing account with the same address), registers the provider, and starts the first sync.
+
+## Drafts
+
+Drafts are local-first and synced to the provider's Drafts (Gmail `users.drafts`, Graph
+Drafts folder):
+
+- **Local save.** The composer autosaves 1 s after the last edit. `saveDraft` returns only
+  after the outbox has committed the revision to `sync.sqlite` (WAL, `synchronous=FULL`).
+  The composer draft and its outbox record share one UUID, so drafts reopen after a relaunch
+  with To/Cc/Bcc, subject, body, staged attachments and reply context (`DraftContext`).
+- **Server copy.** The outbox uploads the *latest* revision 2 s after an edit. Saves inside
+  that window coalesce, and an upload in flight picks up newer revisions when it finishes.
+  The first upload creates the draft, and every later one updates the returned draft id.
+  Creates are write-ahead: a crash or timeout is resolved with `findDraft` (by the draft's own
+  header), never by a second create. If the server save fails, the local copy stays and the
+  composer and Drafts row show "Saved on this Mac — not synced".
+- **List.** Drafts lists merge local drafts (one row each, under `local-draft:<uuid>` keys)
+  with synced server drafts. Rows whose draft this Mac tracks are hidden, so a draft never
+  shows twice. Return or a double-click in Drafts reopens the draft. A server-only draft is
+  adopted (attachments downloaded) on open.
+- **Send** is send-then-delete. The draft goes through the normal idempotent outbox send (one
+  Message-ID for its lifetime, verified before any resend). The server draft is deleted after
+  the send succeeds. The draft's header differs from the send Message-ID, so the two can never be
+  confused. **Discard** keeps a tombstone until the server copy is deleted.
+- **Edited elsewhere** (`Outbox.reconcileServerDrafts`, run a few seconds after incoming
+  sync changes). The draft's `version` (Gmail message id, Graph `changeKey`) is compared with
+  versions this Mac produced:
+  - Changed on the server, clean here and not open: the server version wins.
+  - Changed on the server while edited or open here: both are kept. The server version
+    becomes its own draft, and the local one is uploaded as a new server draft.
+  - Deleted on the server, clean here: removed locally.
+  - Deleted on the server while edited or open here: re-created on the server.
 
 ## OAuth configuration
 
@@ -111,6 +147,9 @@ for p in Packages/*/ App; do (cd "$p" && swift build && swift test); done
 open App/build/Central.app --args -CentralMockData YES
 ```
 
+Performance targets (brief section 4) have a benchmark, `App/scripts/bench.sh`, and
+`os_signpost` instrumentation. Method and the latest results are in [PERFORMANCE.md](PERFORMANCE.md).
+
 `App/Tests/CentralMailLiveTests` runs the real `GmailMailProvider` against a stateful
 fake Gmail served by a `URLProtocol`. The data flows through `MailSyncCoordinator`,
 `CentralStore` and `LiveMailboxDataSource`. The tests cover first sync, paging, search
@@ -139,16 +178,28 @@ mailbox. Before calling the integration done, check by hand:
    Outlook replies via `sendMail` (Graph may not thread them the way Outlook's own reply
    does), attachments over 3 MB through Graph upload sessions, and the
    "already sent?" verification after a crash mid-send on both providers.
-6. **Re-authentication.** A revoked or expired grant shows a "Reconnect" toast, and
-   queued changes wait. There is no dedicated re-auth button yet. Signing in again
-   from onboarding with the same address re-keys the credentials onto the existing
-   account.
+6. **Re-authentication.** A revoked or expired grant (`invalid_grant`, or a 401 after a
+   refresh) marks the account "Signed out" in the sidebar and shows one toast with a
+   Reconnect action; queued changes wait and polling skips the account. Reconnect (toast,
+   sidebar, account context menu, or Settings > Accounts) re-runs the browser sign-in with
+   the address as `login_hint`, checks the profile is the same address, re-keys the
+   credentials onto the existing account and resumes its queue, outbox and sync.
 7. **Background behavior.** Check IMAP IDLE delivery latency (target 1–5 s) against real Gmail, IDLE
    renewal across a 30+ minute session, adaptive polling (20 s active, 3 min inactive, 2 min with IDLE),
    and sleep/wake and network changes (Wi-Fi ↔ Ethernet, VPN) on a real machine. Outlook has no push yet,
    so its new mail takes up to 20 s while the app is active.
 
-Known gaps (not implemented in this integration): snooze, Outlook categories, server-side drafts
-(composer drafts live in the local outbox only and aren't restored after relaunch),
-account removal UI (`MailEnvironment.removeAccount` exists), and the Developer menu,
-which only affects mock data.
+Accounts: Settings > Accounts (⌘,) and the sidebar account context menu remove an account
+after confirmation. `MailEnvironment.removeAccount` deletes its store rows (mail, folders,
+FTS rows, attachments, sync cursors, send-as identities, contacts), cached files, queued
+operations, outbox messages and their staged files, and its Keychain item (revoking the
+grant when online); `CentralStore.localRowCounts(accountID:)` verifies nothing is left.
+Gmail send-as aliases (`users.settings.sendAs`) are refreshed at sign-in and launch and offered
+in the composer's From menu; Outlook offers its primary address. Each address has a
+signature (Gmail's by default, editable in Settings) that the composer inserts and swaps when
+the From changes. Recipient fields autocomplete from a contact index the store keeps as mail
+arrives (FTS5 prefix lookup, ranked by how often and how recently you exchanged mail).
+
+Known gaps (not implemented in this integration): snooze, Outlook categories, Outlook
+signatures from the server (Graph has no API for them; set one in Settings), and the
+Developer menu, which only affects mock data.

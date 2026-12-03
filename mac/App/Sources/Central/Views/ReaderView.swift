@@ -28,7 +28,7 @@ struct ReaderView: View {
         } else {
             EmptyState(title: "Nothing open",
                        message: "Choose a conversation, or move through the list with J and K.",
-                       hints: [("Next conversation", ["j"]), ("Search", ["/"]), ("Commands", ["cmd", "k"])])
+                       hints: [("Next conversation", model.shortcuts.tokens(.next)), ("Search", model.shortcuts.tokens(.search)), ("Commands", model.shortcuts.tokens(.palette))].filter { !$0.1.isEmpty })
         }
     }
 }
@@ -64,7 +64,7 @@ private struct ReaderToolbar: View {
                 tool(.forward)
             }
             Rectangle().fill(Palette.rule).frame(width: 1, height: 16).padding(.horizontal, Space.xs)
-            IconButton(.compose, label: "New message", shortcut: ["c"]) { model.perform(.compose) }
+            IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
         }
         .padding(.horizontal, Space.s)
         .frame(height: Metrics.paneHeaderHeight)
@@ -75,7 +75,7 @@ private struct ReaderToolbar: View {
     }
 
     private func tool(_ command: Command, active: Bool = false, icon: CentralIcon? = nil) -> some View {
-        IconButton(icon ?? command.icon, label: command.title(in: model), shortcut: command.keys, isActive: active) {
+        IconButton(icon ?? command.icon, label: command.title(in: model), shortcut: model.shortcuts.tokens(command), isActive: active) {
             model.perform(command)
         }
         .disabled(!model.canPerform(command))
@@ -200,7 +200,8 @@ private struct MessageCard: View {
                     .padding(.leading, bodyInset)
             }
             MessageWebView(html: message.html, allowRemote: imagesAllowed, designed: message.isDesigned,
-                           dark: colorScheme == .dark, height: $bodyHeight)
+                           dark: colorScheme == .dark, height: $bodyHeight,
+                           onLoad: { [id = conversation.id] in model.readerContentReady(id) })
                 .frame(height: bodyHeight)
                 .padding(message.isDesigned ? Space.s : 0)
                 .background {
@@ -277,7 +278,7 @@ private struct RemoteContentNotice: View {
             Button { model.loadImages() } label: {
                 HStack(spacing: 5) {
                     Text("Load images")
-                    KeyCombo(["shift", "i"])
+                    KeyCombo(model.shortcuts.tokens(.loadImages), style: model.shortcuts.style(.loadImages))
                 }
             }
             .buttonStyle(.central(.secondary, size: .small))
@@ -371,24 +372,47 @@ private struct QuickReply: View {
     @Environment(AppModel.self) private var model
     @State private var hovering = false
 
+    private static let actions: [(title: String, command: Command)] = [
+        ("Reply", .reply), ("Reply all", .replyAll), ("Forward", .forward),
+    ]
+
+    /// How much each button shows; the widest layout that fits wins, so labels never wrap
+    /// mid-word in a narrow reader (the default three-pane window leaves it ~370 pt).
+    private enum Density { case full, titles, compact }
+
     var body: some View {
-        HStack(spacing: Space.s) {
-            replyButton("Reply", .reply)
-            replyButton("Reply all", .replyAll)
-            replyButton("Forward", .forward)
+        ViewThatFits(in: .horizontal) {
+            row(.full)
+            row(.titles)
+            row(.compact)
         }
         .padding(.leading, 32 + Space.m)
     }
 
-    private func replyButton(_ title: String, _ command: Command) -> some View {
-        Button { model.perform(command) } label: {
+    private func row(_ density: Density) -> some View {
+        HStack(spacing: density == .compact ? Space.xs : Space.s) {
+            ForEach(Self.actions, id: \.title) { replyButton($0.title, $0.command, density) }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func replyButton(_ title: String, _ command: Command, _ density: Density) -> some View {
+        let keys = model.shortcuts.tokens(command)
+        return Button { model.perform(command) } label: {
             HStack(spacing: 6) {
                 Icon(command.icon, size: 11)
-                Text(title)
-                Keycap(command.keys.first ?? "")
+                if density != .compact {
+                    Text(title).lineLimit(1)
+                }
+                if density != .titles, !keys.isEmpty {
+                    KeyCombo(keys, style: model.shortcuts.style(command))
+                }
             }
+            .fixedSize()
         }
         .buttonStyle(.central(.secondary))
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -402,12 +426,12 @@ private struct BulkSummary: View {
                 .foregroundStyle(Palette.ink)
                 .contentTransition(.numericText())
             VStack(alignment: .leading, spacing: Space.s) {
-                ShortcutHint("Archive", keys: ["e"])
-                ShortcutHint("Move to trash", keys: ["#"])
-                ShortcutHint("Star", keys: ["s"])
-                ShortcutHint("Mark as read or unread", keys: ["u"])
-                ShortcutHint("Select all", keys: ["*", "a"], style: .sequence)
-                ShortcutHint("Clear selection", keys: ["esc"])
+                ShortcutHint("Archive", keys: model.shortcuts.tokens(.archive))
+                ShortcutHint("Move to trash", keys: model.shortcuts.tokens(.trash))
+                ShortcutHint("Star", keys: model.shortcuts.tokens(.toggleStar))
+                ShortcutHint("Mark as read or unread", keys: model.shortcuts.tokens(.toggleUnread))
+                ShortcutHint("Select all", keys: model.shortcuts.tokens(.selectAll), style: model.shortcuts.style(.selectAll))
+                ShortcutHint("Clear selection", keys: model.shortcuts.tokens(.clearSelection))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

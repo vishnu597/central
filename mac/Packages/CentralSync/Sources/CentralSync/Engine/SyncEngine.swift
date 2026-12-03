@@ -223,6 +223,29 @@ public actor SyncEngine {
         await requestRecovery(.credentialsRestored)
     }
 
+    /// Drops everything queued for a removed account: mailbox operations, outgoing
+    /// messages and undo entries. Returns the outgoing messages so staged files can go too.
+    @discardableResult
+    public func removeAccount(_ account: AccountID) async throws -> [OutgoingMessage] {
+        try await queue.removeOperations(for: account)
+        let outgoing = try await outbox.removeMessages(for: account)
+        let sent = Set(outgoing.map(\.id))
+        for entry in undoStack.entries {
+            let belongs: Bool = switch entry.kind {
+            case .mailbox(let record): record.keys.contains { $0.account == account }
+            case .send(let id): sent.contains(id)
+            }
+            if belongs { _ = undoStack.remove(id: entry.id) }
+        }
+        return outgoing
+    }
+
+    /// Call before adding an account again whose ID was removed in this session.
+    public func allowAccount(_ account: AccountID) async {
+        await queue.allowAccount(account)
+        await outbox.allowAccount(account)
+    }
+
     /// Explicit user/app pause (e.g. "Work offline").
     public func setPaused(_ paused: Bool) async {
         if paused { suspensions.insert(.manual) } else { suspensions.remove(.manual) }

@@ -25,13 +25,13 @@ import Testing
                         date: now.addingTimeInterval(-86_400)))
     }
 
-    private func environment(graceWindow: TimeInterval) throws -> MailEnvironment {
+    private func environment(graceWindow: TimeInterval, embedder: PurchaseEmbedder? = nil) throws -> MailEnvironment {
         var queue = MailboxOperationQueue.Configuration()
         queue.undoGraceWindow = graceWindow
         return try MailEnvironment(
             directory: directory, auth: AuthConfiguration(google: nil, microsoft: nil), credentials: MemoryCredentials(),
             reachability: FakeReachability(isOnline: true), lifecycle: nil, session: gmail.session,
-            gmailBaseURL: gmail.baseURL, queueConfiguration: queue)
+            gmailBaseURL: gmail.baseURL, queueConfiguration: queue, semanticEmbedder: embedder)
     }
 
     /// Signs in (with injected tokens) and waits for the first full sync.
@@ -75,6 +75,30 @@ import Testing
 
         let hits = await env.data.search(SearchQuery(tokens: [], text: "receipt"), in: nil)
         #expect(hits.map(\.subject) == ["Your receipt"])
+        await env.stop()
+    }
+
+    @Test func semanticMatchesAppendBelowKeywordResults() async throws {
+        let env = try environment(graceWindow: 0, embedder: PurchaseEmbedder())
+        _ = try await connect(env)
+        let indexer = try #require(env.indexer)
+        await indexer.runUntilIdle()
+        let progress = try #require(await indexer.latestProgress)
+        #expect(progress.indexed == 3 && progress.total == 3)
+
+        // "purchase" shares no word with "Your receipt / Order 1234 shipped".
+        var updates: [[String]] = []
+        for await results in env.data.searchUpdates(SearchQuery(tokens: [], text: "purchase"), in: nil) {
+            updates.append(results.map(\.subject))
+        }
+        #expect(updates == [[], ["Your receipt"]])
+
+        // Filters still apply: the receipt isn't in the inbox.
+        updates = []
+        for await results in env.data.searchUpdates(SearchQuery(tokens: [SearchToken(key: .in, value: "inbox")], text: "purchase"), in: nil) {
+            updates.append(results.map(\.subject))
+        }
+        #expect(updates == [[]])
         await env.stop()
     }
 
@@ -153,3 +177,4 @@ import Testing
         await env.stop()
     }
 }
+

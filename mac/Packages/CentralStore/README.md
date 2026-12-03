@@ -10,9 +10,10 @@ The UI, sync engine and providers live in other packages. They use this one thro
 
 ```sh
 swift build
-swift test                                          # 55 tests, Swift Testing
+swift test                                          # 74 tests, Swift Testing
 swift run -c release CentralStoreBenchmark          # 100k-message benchmark (≈15 s seed)
 swift run -c release CentralStoreBenchmark 20000 20 # [messageCount] [iterations]
+swift run -c release CentralStoreBenchmark semantic # 100k-vector cosine top-k + embedding throughput
 ```
 
 ## Layout on disk
@@ -25,7 +26,19 @@ swift run -c release CentralStoreBenchmark 20000 20 # [messageCount] [iterations
 
 Every cached file sits under its account's directory. `removeAccount(id:)` deletes the account's
 rows, which cascades to folders, conversations, messages, membership, attachments, drafts, sync
-cursors and FTS rows, and then removes `accounts/<id>/`. Attachment filenames come from providers,
+cursors, send-as identities, contacts and FTS rows, and then removes `accounts/<id>/`.
+`localRowCounts(accountID:)` reports what's left per table (and orphaned FTS rows), so removal
+can be verified.
+
+## Send-as identities and contacts
+
+`sendIdentity` holds each account's addresses (primary + Gmail aliases) with the provider's
+signature and an optional local override (`replaceSendIdentities` keeps the override across
+refreshes; `setSignature` edits it). `contact` counts mail exchanged per (account, address) —
+sent-to counts for messages from me, received-from otherwise; drafts and no-reply senders are
+skipped — and `contact_fts` (external-content FTS5, prefix indexes) backs
+`contactSuggestions(matching:)`, which ranks by `(3·sent + received + 1) / (1 + age/30 days)`.
+Migration `v4` backfills both from mail already stored. Attachment filenames come from providers,
 so they're sanitized: separators, control characters and `..` are stripped, and a file can never
 escape its directory.
 
@@ -39,6 +52,7 @@ Dates are stored as Unix timestamps (`REAL`). Migrations are versioned and appen
 | `v1_core` | `account`, `folder`, `conversation`, `message`, `messageFolder`, `conversationFolder`, `attachment`, `draft`, `syncState` |
 | `v2_fullTextSearch` | `message_fts` (FTS5, `unicode61 remove_diacritics 2`, prefix indexes 2 and 3) + delete trigger |
 | `v3_listIndexes` | `(…, lastMessageDate, conversationId)` keyset indexes; `conversationFolder.isUnread` + covering index for sidebar counts |
+| `v4_semanticIndex` | `messageEmbedding` (`messageId` PK → `message` ON DELETE CASCADE, `modelId`, Float16 `vector` BLOB) + trigger that drops a vector when the message's subject/sender/snippet/body change |
 
 | Table | Notes |
 |---|---|
@@ -116,7 +130,8 @@ for try await update in store.searchUpdates("cheaper internet plan", semantic: m
 | `a OR b` | OR (binds tighter than the implicit AND), `( … )` groups |
 | `from:` `to:` `cc:` `bcc:` `subject:` `filename:` | field match on names and addresses (`from:alex`, `to:"Sam Chen"`, `from:alex@acme.com`) |
 | `has:attachment` | non-inline attachments |
-| `is:unread` `is:read` `is:starred` `is:flagged` `is:unreplied` `is:replied` | flags / reply status |
+| `is:unread` `is:read` `is:starred` `is:flagged` | flags |
+| `is:unreplied` (`is:unanswered`) / `is:replied` (`is:answered`) | conversation has inbound mail and the user (address or any alias) has / hasn't sent a message after the latest inbound one. Drafts don't count. |
 | `before:` `after:` (`2025/01/31`, `2025-01-31`) | date bounds (`before` exclusive) |
 | `older_than:` `newer_than:` (`3d`, `2w`, `6m`, `1y`, `12h`) | relative dates |
 | `in:inbox` `in:sent` `in:trash` `in:spam` `in:anywhere` …, `label:projects` | role or label/folder (by name, Gmail-style `a-b` for `a/b` and spaces, or provider id) |
@@ -148,13 +163,68 @@ out unless the query names them with `in:`. The last bare term is prefix-matched
      filter queries are also newest-first. `SearchResults.ranking` reports which mode ran.
 4. `searchConversations` groups results by conversation, scoring each by its best message.
 
-### Semantic / reranking seam
+### Everyday phrases
 
-`SemanticCandidateProvider` (embedding retrieval) and `SearchReranker` (small-candidate
-re-ordering) are protocols, and nothing in this package implements them. Semantic candidates are
-re-checked against the query's deterministic filters, then fused with the keyword ranking using
-reciprocal rank fusion (k = 60). `RefinementPolicy.preserveTop(n)` keeps results already on
-screen from jumping around. Keyword search works with neither hook set.
+With `SearchOptions.naturalLanguage` (on by default) `NaturalLanguageQuery.rewrite` maps a few
+phrases to operators before parsing, so "recruiters I haven't replied to" runs as
+`recruiters is:unreplied`: reply status comes from conversation data, and only "recruiters" is
+left for keyword and semantic matching. Quoted text and operator values are never rewritten.
+
+| Phrase | Operator |
+|---|---|
+| "(that) I haven't / have not / didn't / never replied / responded / answered / gotten back (to) (yet)" | `is:unreplied` |
+| "unanswered", "unreplied", "awaiting my reply", "waiting on me", "needs a reply" | `is:unreplied` |
+| "(that) I('ve) (already) replied / responded / answered (to)" | `is:replied` |
+| "with (an) attachment(s)", "that have attachments" | `has:attachment` |
+| "unread" | `is:unread` |
+| "today" / "yesterday" | `newer_than:1d` / `newer_than:2d` |
+| "(from / in) (the) last / past week / month / year" | `newer_than:7d` / `1m` / `1y` |
+| "(in) (the) last / past N hours / days / weeks / months / years" | `newer_than:N…` |
+
+### Semantic search (on device)
+
+`SemanticIndex` implements `SemanticCandidateProvider` with on-device embeddings; nothing is
+sent anywhere. `SemanticIndexer` (an actor) keeps it current in the background.
+
+* **Embedding.** `NLTextEmbedder.automatic()` uses Apple's NaturalLanguage models that are
+  already on disk (it never calls `requestAssets`). It prefers `hybrid` (averaged word vectors
+  of content words ⊕ ½ × mean-pooled `NLContextualEmbedding` tokens, 812-d) when the contextual
+  model's assets are installed, then `wordAverage` (300-d), then `sentence` (512-d). On a small
+  labelled set, mean-pooled contextual vectors alone scored MRR 0.59 (0.74 without stopwords);
+  hybrid scored 1.00 and word averages 0.94. English only. The embedded text is subject, sender
+  name and domain, snippet and the first 1,000 characters of the body (`EmbeddingText.document`).
+  `TextEmbedder` is a protocol: `HashingTextEmbedder` is a deterministic fallback for tests.
+* **Storage.** `messageEmbedding` holds one L2-normalized Float16 vector per non-draft message
+  with the embedder's `modelID` (model revision + text pipeline version). Rows of other models are
+  deleted and rebuilt on the indexer's first pass. Deleting a message or account cascades; editing
+  the embedded text drops the row (trigger) so it's re-embedded.
+* **Indexing.** Newest first, in batches of 32, embedding on a background-QoS queue, saving only
+  if the message text is still what was embedded. Resumable: progress is the table itself. Call
+  `schedule()` after store changes; `progress` streams `SemanticIndexProgress(indexed, total)`.
+* **Query.** Brute-force cosine over an in-memory Float16 `VectorMatrix` (vImage → Float32 in
+  2,048-row blocks, `vDSP_mmul`, blocks in parallel, quickselect top-k). Candidates below the
+  embedder's `minimumSimilarity` or more than 0.2 below the best are dropped.
+* **Merging.** `searchConversationUpdates(_:semantic:)` yields keyword + filter results
+  immediately, then (if anything new matched) the same list with up to `semanticLimit`
+  semantic-only conversations **appended below** it; the shown prefix never changes order.
+  Every candidate is re-checked against the query's deterministic filters (`from:`, dates,
+  `has:attachment`, `is:unreplied`, `in:`, `account:`, options' account scope, trash/spam), and
+  filtered queries over-fetch candidates (8× limit) so filters don't starve the list.
+  Message-level `searchUpdates` also takes `RefinementPolicy.appendOnly`, or the older
+  `reorderAll`/`preserveTop(n)` reciprocal-rank fusion (k = 60).
+
+`SearchReranker` (small-candidate re-ordering) stays a seam with no implementation; under
+`.appendOnly` it only reorders the appended tail.
+
+| Semantic top-50, 100k vectors (release, M5 Pro) | Memory | p50 ms | p95 ms |
+|---|---:|---:|---:|
+| 300-d (`wordAverage`) | 60 MB | 1.37 | 1.64 |
+| 512-d (`sentence`/`contextual`) | 102 MB | 2.34 | 2.80 |
+| 812-d (`hybrid`) | 162 MB | 4.04 | 4.61 |
+
+Embedding cost per message: `hybrid` ≈11.6 ms, `contextual` ≈8.2 ms, `sentence` ≈3.6 ms,
+`wordAverage` ≈0.3 ms. A 100k-message store takes ≈20 minutes of background CPU with `hybrid`.
+The debug-build test `query100kVectors` measures ≈14 ms p50 at 812-d.
 
 ## Benchmarks
 

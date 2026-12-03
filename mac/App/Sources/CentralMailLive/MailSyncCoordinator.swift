@@ -55,13 +55,24 @@ public actor MailSyncCoordinator {
 
     public func register(_ provider: any MailProvider) { providers[provider.accountID] = provider }
 
-    public func remove(account: AccountID) {
+    /// Stops syncing the account and waits for a sync already running to wind down, so
+    /// nothing it fetched lands in the store after the account's data is deleted.
+    public func remove(account: AccountID) async {
         providers[account] = nil
-        active.removeValue(forKey: account)?.cancel()
+        needsReauthentication.remove(account)
+        rerun.remove(account)
         lastSync[account] = nil
         notBefore[account] = nil
         pushConnected.remove(account)
+        guard let task = active.removeValue(forKey: account) else { return }
+        task.cancel()
+        await task.value
     }
+
+    /// Accounts whose last sync failed for lack of valid credentials. Polling, push hints and
+    /// recovery skip them (each attempt would fail the same way) until `syncNow` runs after a
+    /// reconnect.
+    public private(set) var needsReauthentication: Set<AccountID> = []
 
     /// Starts adaptive catch-up for every registered account: checks every `policy.tick`
     /// which accounts are due under `PollingPolicy` and syncs those.
@@ -81,7 +92,7 @@ public actor MailSyncCoordinator {
     /// queued), so a long first sync doesn't pile up follow-up passes.
     public func pollDue() {
         let current = now()
-        for account in providers.keys where active[account] == nil {
+        for account in providers.keys where active[account] == nil && !needsReauthentication.contains(account) {
             if policy.isDue(now: current, lastSync: lastSync[account], appActive: appActive,
                             pushConnected: pushConnected.contains(account), notBefore: notBefore[account]) {
                 syncNow(account)
@@ -105,6 +116,7 @@ public actor MailSyncCoordinator {
     /// A push channel reported a mailbox change: sync now (coalesced), unless the provider
     /// asked us to back off, in which case the next poll after `Retry-After` catches up.
     public func pushHint(_ account: AccountID) {
+        if needsReauthentication.contains(account) { return }
         if let until = notBefore[account], until > now() {
             Self.log.info("push hint for \(account.rawValue, privacy: .public) deferred: backing off")
             return
@@ -129,7 +141,7 @@ public actor MailSyncCoordinator {
     /// after a provider `Retry-After` wait for it.
     public func syncAll() {
         let current = now()
-        for account in providers.keys {
+        for account in providers.keys where !needsReauthentication.contains(account) {
             if let until = notBefore[account], until > current { continue }
             syncNow(account)
         }
@@ -139,6 +151,7 @@ public actor MailSyncCoordinator {
     /// (overlapping requests coalesce).
     public func syncNow(_ account: AccountID) {
         guard providers[account] != nil else { return }
+        needsReauthentication.remove(account)
         if active[account] != nil { rerun.insert(account); return }
         active[account] = Task { [weak self] in await self?.run(account) }
     }
@@ -160,7 +173,11 @@ public actor MailSyncCoordinator {
             } catch {
                 let mapped = MailProviderError.classify(error)
                 if case .transient(_, let retryAfter?) = mapped { notBefore[account] = now().addingTimeInterval(retryAfter) }
-                if mapped == .authenticationRequired { events.yield(.authenticationRequired(account)) }
+                if mapped == .authenticationRequired {
+                    needsReauthentication.insert(account)
+                    events.yield(.authenticationRequired(account))
+                    break
+                }
                 else if !(error is CancellationError) { events.yield(.failed(account, mapped)) }
             }
         } while rerun.contains(account) && !Task.isCancelled

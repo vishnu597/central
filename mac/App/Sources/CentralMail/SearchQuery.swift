@@ -17,7 +17,7 @@ public struct SearchToken: Hashable, Sendable, Identifiable {
 
     /// Filters offered as suggestions under an empty search field.
     public static let suggestions: [String] = [
-        "from:", "to:", "has:attachment", "is:unread", "is:starred", "before:", "after:", "in:", "account:",
+        "from:", "to:", "has:attachment", "is:unread", "is:starred", "is:unreplied", "before:", "after:", "in:", "account:",
     ]
 }
 

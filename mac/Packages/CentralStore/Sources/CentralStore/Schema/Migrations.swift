@@ -197,6 +197,32 @@ enum CentralSchema {
                 """)
         }
 
+        migrator.registerMigration("v4_semanticIndex") { db in
+            // On-device embedding per message (`SemanticIndex`). `modelId` names the model and
+            // text pipeline: rows from another model are stale and get rebuilt. Rows go away with
+            // their message (cascade, including account removal), and the trigger drops a row
+            // when the embedded text changes so the indexer re-embeds it.
+            try db.execute(sql: """
+                CREATE TABLE messageEmbedding (
+                    messageId INTEGER PRIMARY KEY NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                    modelId TEXT NOT NULL,
+                    vector BLOB NOT NULL
+                );
+                CREATE TRIGGER messageEmbedding_invalidate
+                AFTER UPDATE OF subject, snippet, bodyText, fromName, fromAddress ON message
+                WHEN old.subject IS NOT new.subject OR old.snippet IS NOT new.snippet OR old.bodyText IS NOT new.bodyText
+                  OR old.fromName IS NOT new.fromName OR old.fromAddress IS NOT new.fromAddress
+                BEGIN
+                    DELETE FROM messageEmbedding WHERE messageId = new.id;
+                END;
+                """)
+        }
+
+        migrator.registerMigration("v4_sendIdentitiesAndContacts") { db in
+            try AccountSchema.createSendIdentities(db)
+            try AccountSchema.createContacts(db)
+        }
+
         return migrator
     }
 }
