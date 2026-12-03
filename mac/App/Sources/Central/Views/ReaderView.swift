@@ -371,25 +371,47 @@ private struct QuickReply: View {
     @Environment(AppModel.self) private var model
     @State private var hovering = false
 
+    private static let actions: [(title: String, command: Command)] = [
+        ("Reply", .reply), ("Reply all", .replyAll), ("Forward", .forward),
+    ]
+
+    /// How much each button shows; the widest layout that fits wins, so labels never wrap
+    /// mid-word in a narrow reader (the default three-pane window leaves it ~370 pt).
+    private enum Density { case full, titles, compact }
+
     var body: some View {
-        HStack(spacing: Space.s) {
-            replyButton("Reply", .reply)
-            replyButton("Reply all", .replyAll)
-            replyButton("Forward", .forward)
+        ViewThatFits(in: .horizontal) {
+            row(.full)
+            row(.titles)
+            row(.compact)
         }
         .padding(.leading, 32 + Space.m)
     }
 
-    private func replyButton(_ title: String, _ command: Command) -> some View {
-        Button { model.perform(command) } label: {
+    private func row(_ density: Density) -> some View {
+        HStack(spacing: density == .compact ? Space.xs : Space.s) {
+            ForEach(Self.actions, id: \.title) { replyButton($0.title, $0.command, density) }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func replyButton(_ title: String, _ command: Command, _ density: Density) -> some View {
+        let keys = model.shortcuts.tokens(command)
+        return Button { model.perform(command) } label: {
             HStack(spacing: 6) {
                 Icon(command.icon, size: 11)
-                Text(title)
-                let keys = model.shortcuts.tokens(command)
-                if !keys.isEmpty { KeyCombo(keys, style: model.shortcuts.style(command)) }
+                if density != .compact {
+                    Text(title).lineLimit(1)
+                }
+                if density != .titles, !keys.isEmpty {
+                    KeyCombo(keys, style: model.shortcuts.style(command))
+                }
             }
+            .fixedSize()
         }
         .buttonStyle(.central(.secondary))
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
