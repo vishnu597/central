@@ -66,6 +66,11 @@ public final class FakeReachability: ReachabilityMonitoring {
 
     public func updates() -> AsyncStream<Bool> { broadcaster.stream() }
 
+    /// Changes the current state without publishing an update (simulates a lost path event).
+    public func setOnlineSilently(_ online: Bool) {
+        state.withLock { $0 = online }
+    }
+
     public func setOnline(_ online: Bool) {
         let changed = state.withLock { current -> Bool in
             defer { current = online }

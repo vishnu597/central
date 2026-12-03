@@ -59,8 +59,27 @@ UI (main actor)
 MailSyncCoordinator (actor): provider.folders() → store; provider.sync(from: store cursors)
    → applySyncBatch (batch + cursor, one transaction) → sweep finished snapshots
    → re-apply still-pending local operations on top (incoming sync never reverts an optimistic change)
-   Runs at launch, after sign-in, every 60 s, and on wake/reconnect/credential restore (engine recovery).
+   Runs at launch, after sign-in, on Gmail IMAP IDLE push hints, on app activation, on wake/reconnect/
+   credential restore (engine recovery), and on an adaptive poll (PollingPolicy, below).
+GmailPushHints (actor): one GmailIdleWatcher per Gmail account (IMAP IDLE on INBOX)
+   → EXISTS/EXPUNGE/FETCH → debounced 400 ms → coordinator.pushHint → the same sync as above
 ```
+
+- **Delivery latency.** New Gmail mail shows up about 1 s after Gmail reports it over IMAP IDLE (400 ms
+  debounce plus one history pass of 0.4–0.7 s). On a real account Gmail took 9–12 s from receiving a
+  message to sending `EXISTS`, so end to end was 10–13 s (target: 1–5 s). IMAP IDLE reports the change,
+  and the coordinator runs its normal history sync. IMAP never fetches content. Triggers for
+  one account coalesce: a trigger that lands mid-sync queues at most one follow-up pass.
+- **Polling (`PollingPolicy`).** Gmail history and Outlook delta poll every 20 s while the app is active
+  (`defaults write studio.central.mac CentralPollingInterval 15`–`30`). Accounts with a live IDLE
+  connection poll every 2 min as a safety net. When the app is inactive or hidden, every account polls
+  every 3 min. Activation, wake and reconnect sync immediately, and wake/reconnect also re-open IDLE
+  connections. Automatic syncs never run before a provider's `Retry-After`.
+- **IDLE needs `https://mail.google.com/`.** New Google sign-ins request it alongside `gmail.modify`.
+  An account whose saved grant lacks it (signed in before this change), or whose IMAP sign-in is refused,
+  just polls. Nothing shows in the UI, and the reason goes to the unified log (`studio.central.mac` /
+  `gmail-idle`). Signing in to that Gmail account again from onboarding grants the scope and starts
+  IDLE. `defaults write studio.central.mac CentralDisableIMAPIdle -bool YES` turns IDLE off.
 
 - **Semantic search.** `MailEnvironment` creates a `SemanticIndexer` when a NaturalLanguage model is on the Mac. It indexes at background priority at launch and after every store change, and its progress shows in the sidebar footer and hint bar ("Indexing for search"). `MailboxDataSource.searchUpdates` streams keyword results first, then the same list with meaning-based matches appended; `AppModel` never moves rows already shown. No mail text leaves the machine.
 - **Threading.** `LiveLaunch.make()` returns a data source and a connector right away. It opens the store, the sync database and the engine in a detached task. All store, network and sync work runs on actors or GRDB's pools. Only the browser sign-in sheet runs on the main actor.
@@ -107,7 +126,7 @@ user defaults first, then `Info.plist`. The plist ships with them empty:
 
 | Key | Notes |
 | --- | --- |
-| `CentralGoogleClientID` | A Google OAuth client of type *iOS* with bundle ID `studio.central.mac`, Gmail API enabled, scope `gmail.modify`. Redirect defaults to the reversed client ID (`com.googleusercontent.apps.…:/oauth2redirect`); override with `CentralGoogleRedirectURI`. |
+| `CentralGoogleClientID` | A Google OAuth client of type *iOS* with bundle ID `studio.central.mac`, Gmail API enabled, scopes `gmail.modify` and `https://mail.google.com/` (IMAP IDLE). Redirect defaults to the reversed client ID (`com.googleusercontent.apps.…:/oauth2redirect`); override with `CentralGoogleRedirectURI`. |
 | `CentralMicrosoftClientID` | An Entra ID public-client registration with redirect `msauth.studio.central.mac://auth` (override with `CentralMicrosoftRedirectURI`) and delegated `Mail.ReadWrite`, `Mail.Send`, `User.Read` and `offline_access`. |
 | `CentralMicrosoftTenant` | `common` (default), `organizations`, `consumers` or a tenant ID. |
 
@@ -165,8 +184,10 @@ mailbox. Before calling the integration done, check by hand:
    sidebar, account context menu, or Settings > Accounts) re-runs the browser sign-in with
    the address as `login_hint`, checks the profile is the same address, re-keys the
    credentials onto the existing account and resumes its queue, outbox and sync.
-7. **Background behavior.** Check polling (60 s), sleep/wake and network changes on a real machine.
-   There is no push relay, so new mail takes up to a minute.
+7. **Background behavior.** Check IMAP IDLE delivery latency (target 1–5 s) against real Gmail, IDLE
+   renewal across a 30+ minute session, adaptive polling (20 s active, 3 min inactive, 2 min with IDLE),
+   and sleep/wake and network changes (Wi-Fi ↔ Ethernet, VPN) on a real machine. Outlook has no push yet,
+   so its new mail takes up to 20 s while the app is active.
 
 Accounts: Settings > Accounts (⌘,) and the sidebar account context menu remove an account
 after confirmation. `MailEnvironment.removeAccount` deletes its store rows (mail, folders,

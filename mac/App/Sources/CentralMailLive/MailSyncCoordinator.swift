@@ -1,6 +1,7 @@
 import CentralStore
 import CentralSync
 import Foundation
+import os
 
 /// What incoming sync reports to the data source.
 public enum IncomingSyncEvent: Sendable, Hashable {
@@ -13,28 +14,40 @@ public enum IncomingSyncEvent: Sendable, Hashable {
 }
 
 /// Pulls provider changes into CentralStore: progressive first sync (newest inbox page
-/// first, then backfill), then incremental catch-up on a polling interval, on wake,
-/// reconnect and whenever the sync engine asks for recovery.
+/// first, then backfill), then incremental catch-up on an adaptive polling schedule
+/// (`PollingPolicy`), on push hints (Gmail IMAP IDLE), on app activation, wake, reconnect
+/// and whenever the sync engine asks for recovery. Every trigger goes through `syncNow`,
+/// so overlapping requests for one account coalesce into at most one follow-up pass.
 ///
 /// Every batch is applied together with its cursor in one transaction
 /// (`CentralStore.applySyncBatch`). Conversations with unsent local operations get those
 /// operations re-applied on top of the fresh server state, so incoming sync never
 /// visually reverts an optimistic action.
 public actor MailSyncCoordinator {
+    private static let log = Logger(subsystem: "studio.central.mac", category: "sync")
     public let store: CentralStore
     private let queue: MailboxOperationQueue?
-    private let pollingInterval: Duration
+    public let policy: PollingPolicy
+    private let now: @Sendable () -> Date
     private let events: Broadcaster<IncomingSyncEvent>
     private var providers: [AccountID: any MailProvider] = [:]
     private var active: [AccountID: Task<Void, Never>] = [:]
     private var rerun: Set<AccountID> = []
     private var polling: Task<Void, Never>?
+    /// When each account's last sync pass finished.
+    private var lastSync: [AccountID: Date] = [:]
+    /// Provider-requested backoff (`Retry-After`) for automatic syncs.
+    private var notBefore: [AccountID: Date] = [:]
+    private var pushConnected: Set<AccountID> = []
+    private var appActive = true
 
-    public init(store: CentralStore, queue: MailboxOperationQueue?, pollingInterval: Duration = .seconds(60),
+    public init(store: CentralStore, queue: MailboxOperationQueue?, policy: PollingPolicy = PollingPolicy(),
+                now: @escaping @Sendable () -> Date = { Date() },
                 events: Broadcaster<IncomingSyncEvent> = Broadcaster()) {
         self.store = store
         self.queue = queue
-        self.pollingInterval = pollingInterval
+        self.policy = policy
+        self.now = now
         self.events = events
     }
 
@@ -48,27 +61,73 @@ public actor MailSyncCoordinator {
         providers[account] = nil
         needsReauthentication.remove(account)
         rerun.remove(account)
+        lastSync[account] = nil
+        notBefore[account] = nil
+        pushConnected.remove(account)
         guard let task = active.removeValue(forKey: account) else { return }
         task.cancel()
         await task.value
     }
 
-    /// Accounts whose last sync failed for lack of valid credentials. Polling and recovery
-    /// skip them (each attempt would fail the same way) until `syncNow` runs after a reconnect.
+    /// Accounts whose last sync failed for lack of valid credentials. Polling, push hints and
+    /// recovery skip them (each attempt would fail the same way) until `syncNow` runs after a
+    /// reconnect.
     public private(set) var needsReauthentication: Set<AccountID> = []
 
-    /// Starts periodic catch-up for every registered account (backend-free; push hints
-    /// from a relay would call `syncNow` too).
+    /// Starts adaptive catch-up for every registered account: checks every `policy.tick`
+    /// which accounts are due under `PollingPolicy` and syncs those.
     public func startPolling() {
         guard polling == nil else { return }
-        let interval = pollingInterval
+        let tick = policy.tick
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                try? await Task.sleep(for: tick)
                 guard !Task.isCancelled else { return }
-                await self?.syncAll()
+                await self?.pollDue()
             }
         }
+    }
+
+    /// Syncs every idle account whose poll is due. Accounts already syncing are skipped (not
+    /// queued), so a long first sync doesn't pile up follow-up passes.
+    public func pollDue() {
+        let current = now()
+        for account in providers.keys where active[account] == nil && !needsReauthentication.contains(account) {
+            if policy.isDue(now: current, lastSync: lastSync[account], appActive: appActive,
+                            pushConnected: pushConnected.contains(account), notBefore: notBefore[account]) {
+                syncNow(account)
+            }
+        }
+    }
+
+    /// The app became active (sync now) or inactive/backgrounded (poll less often).
+    public func setAppActive(_ isActive: Bool) {
+        let activated = isActive && !appActive
+        appActive = isActive
+        if activated { syncAll() }
+    }
+
+    /// Whether a push channel (Gmail IMAP IDLE) is live for the account. While it is, polling
+    /// relaxes to the policy's safety-net interval.
+    public func setPushConnected(_ connected: Bool, for account: AccountID) {
+        if connected { pushConnected.insert(account) } else { pushConnected.remove(account) }
+    }
+
+    /// A push channel reported a mailbox change: sync now (coalesced), unless the provider
+    /// asked us to back off, in which case the next poll after `Retry-After` catches up.
+    public func pushHint(_ account: AccountID) {
+        if needsReauthentication.contains(account) { return }
+        if let until = notBefore[account], until > now() {
+            Self.log.info("push hint for \(account.rawValue, privacy: .public) deferred: backing off")
+            return
+        }
+        Self.log.info("push hint for \(account.rawValue, privacy: .public)\(self.active[account] != nil ? " (sync running; queued rerun)" : "", privacy: .public)")
+        syncNow(account)
+    }
+
+    /// The current schedule inputs for an account (diagnostics, tests).
+    public func pollingState(_ account: AccountID) -> (lastSync: Date?, pushConnected: Bool, appActive: Bool, notBefore: Date?) {
+        (lastSync[account], pushConnected.contains(account), appActive, notBefore[account])
     }
 
     public func stop() {
@@ -78,8 +137,14 @@ public actor MailSyncCoordinator {
         active.removeAll()
     }
 
+    /// Syncs every account now (launch, wake, reconnect, activation). Accounts backing off
+    /// after a provider `Retry-After` wait for it.
     public func syncAll() {
-        for account in providers.keys where !needsReauthentication.contains(account) { syncNow(account) }
+        let current = now()
+        for account in providers.keys where !needsReauthentication.contains(account) {
+            if let until = notBefore[account], until > current { continue }
+            syncNow(account)
+        }
     }
 
     /// Runs a sync for the account, or schedules one more pass if one is already running
@@ -100,10 +165,14 @@ public actor MailSyncCoordinator {
         repeat {
             rerun.remove(account)
             guard let provider = providers[account] else { break }
+            let started = ContinuousClock.now
             do {
                 try await synchronize(provider)
+                Self.log.info("sync pass for \(account.rawValue, privacy: .public) took \(String(describing: ContinuousClock.now - started), privacy: .public)")
+                notBefore[account] = nil
             } catch {
                 let mapped = MailProviderError.classify(error)
+                if case .transient(_, let retryAfter?) = mapped { notBefore[account] = now().addingTimeInterval(retryAfter) }
                 if mapped == .authenticationRequired {
                     needsReauthentication.insert(account)
                     events.yield(.authenticationRequired(account))
@@ -112,6 +181,7 @@ public actor MailSyncCoordinator {
                 else if !(error is CancellationError) { events.yield(.failed(account, mapped)) }
             }
         } while rerun.contains(account) && !Task.isCancelled
+        lastSync[account] = now()
         active[account] = nil
     }
 

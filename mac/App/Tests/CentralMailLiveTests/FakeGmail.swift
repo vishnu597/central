@@ -24,6 +24,9 @@ final class FakeGmail: @unchecked Sendable {
     private let lock = NSLock()
     private var messages: [String: Message] = [:]
     private var historyID = 100
+    /// History ID at which each message was added (for `history.list` replay).
+    private var addedAt: [String: Int] = [:]
+    private var historyRequests = 0
     private var mutations: [(path: String, body: [String: Any])] = []
     /// draft id → (current message id, thread id, decoded raw MIME).
     private var drafts: [String: (messageID: String, threadID: String, raw: String)] = [:]
@@ -51,7 +54,12 @@ final class FakeGmail: @unchecked Sendable {
     /// Raw RFC 5322 messages received by `messages/send`, decoded.
     var sent: [String] { lock.withLock { sentRaw } }
 
-    func add(_ message: Message) { lock.withLock { messages[message.id] = message; historyID += 1 } }
+    func add(_ message: Message) {
+        lock.withLock { historyID += 1; messages[message.id] = message; addedAt[message.id] = historyID }
+    }
+
+    /// `users.history.list` calls so far (one per incremental sync pass).
+    var historyCalls: Int { lock.withLock { historyRequests } }
 
     /// A draft made on another device: a DRAFT-labelled message plus its `users.drafts` entry.
     func addDraft(id: String, message: Message) {
@@ -132,7 +140,14 @@ final class FakeGmail: @unchecked Sendable {
                 messages[draft.messageID] = nil
                 return (204, Data())
             case ("GET", "history", 1):
-                return json(["historyId": String(historyID)])
+                historyRequests += 1
+                let start = Int(query.first { $0.name == "startHistoryId" }?.value ?? "") ?? historyID
+                let added = addedAt.filter { $0.value > start }.sorted { $0.value < $1.value }
+                let records: [[String: Any]] = added.compactMap { id, at in
+                    guard let message = messages[id] else { return nil }
+                    return ["id": String(at), "messagesAdded": [["message": ["id": id, "threadId": message.threadID]]]]
+                }
+                return json(["history": records, "historyId": String(historyID)])
             case ("POST", "threads", 3) where parts[2] == "modify":
                 let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
                 let add = object["addLabelIds"] as? [String] ?? [], remove = object["removeLabelIds"] as? [String] ?? []

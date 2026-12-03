@@ -1,5 +1,6 @@
 import AppKit
 import CentralAuth
+import CentralGmail
 import CentralMail
 import CentralSync
 import Foundation
@@ -12,11 +13,15 @@ public enum LiveLaunch {
     public static func make(directory: URL = MailEnvironment.defaultDirectory(),
                             auth: AuthConfiguration = .load()) -> (data: any MailboxDataSource, connector: any AccountConnecting) {
         let lifecycle = WorkspaceLifecycleMonitor()
+        let policy = PollingPolicy.load()
+        // IMAP IDLE push hints for Gmail; `defaults write studio.central.mac CentralDisableIMAPIdle -bool YES` turns them off.
+        let imap: GmailPushHints.TransportFactory? = UserDefaults.standard.bool(forKey: "CentralDisableIMAPIdle")
+            ? nil : { @Sendable () -> any IMAPTransport in NetworkIMAPTransport() }
         let environment = Task.detached(priority: .userInitiated) { () -> Result<MailEnvironment, any Error> in
             do {
                 let env = try MailEnvironment(directory: directory, auth: auth,
                                               credentials: KeychainCredentialStore(service: "studio.central.mac.oauth"),
-                                              lifecycle: lifecycle)
+                                              lifecycle: lifecycle, pollingPolicy: policy, imapTransport: imap)
                 // Hand the environment to readers as soon as the store is open. `start()` runs
                 // the launch catch-up sync over the network; awaiting it here made the first
                 // list wait on Gmail/Graph (1–25 s on a real account) instead of the cache.
@@ -24,6 +29,12 @@ public enum LiveLaunch {
                 return .success(env)
             } catch {
                 return .failure(error)
+            }
+        }
+        ApplicationActivityMonitor.shared.observe { isActive in
+            Task.detached {
+                guard let env = try? await environment.value.get() else { return }
+                await env.setApplicationActive(isActive)
             }
         }
         return (DeferredMailboxDataSource(environment), LiveAccountConnector(environment: environment, auth: auth))
@@ -160,5 +171,25 @@ final class LiveAccountConnector: AccountConnecting {
             throw MailDataError.rejected("Open the Central window, then try signing in again.")
         }
         return (env, tokens, WebAuthenticationSession(presentationWindow: window))
+    }
+}
+
+/// App activation from `NSApplication` notifications: active → sync now and poll at the
+/// active interval; resigned active or hidden → poll at the background interval.
+@MainActor
+final class ApplicationActivityMonitor {
+    static let shared = ApplicationActivityMonitor()
+    private var observers: [NSObjectProtocol] = []
+
+    func observe(_ handler: @escaping @Sendable (Bool) -> Void) {
+        let center = NotificationCenter.default
+        let mapping: [(Notification.Name, Bool)] = [
+            (NSApplication.didBecomeActiveNotification, true),
+            (NSApplication.didResignActiveNotification, false),
+            (NSApplication.didHideNotification, false),
+        ]
+        observers += mapping.map { name, isActive in
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in handler(isActive) }
+        }
     }
 }
