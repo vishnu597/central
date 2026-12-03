@@ -47,6 +47,9 @@ public enum RefinementPolicy: Sendable, Hashable {
     /// Keep the first `n` initial hits fixed (the user may be looking at / selecting them)
     /// and only refine what follows — "refine relevance without disruptive reordering".
     case preserveTop(Int)
+    /// Never move a shown result: keyword hits keep their order and semantic-only
+    /// matches are appended below them (a reranker only reorders the appended part).
+    case appendOnly
 }
 
 public enum SearchUpdate: Sendable {
@@ -54,4 +57,11 @@ public enum SearchUpdate: Sendable {
     case initial(SearchResults)
     /// Results after semantic merge and/or reranking. Emitted only when the order changed.
     case refined(SearchResults)
+}
+
+/// Conversation-level counterpart of `SearchUpdate` (`searchConversationUpdates`).
+public enum ConversationSearchUpdate: Sendable {
+    case initial([ConversationSearchHit])
+    /// The initial list, unchanged, followed by semantic-only conversations.
+    case refined([ConversationSearchHit])
 }

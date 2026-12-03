@@ -6,6 +6,8 @@ public enum MailEvent: Sendable {
     case operation(OperationID, OperationState)
     /// Background indexing progress for an account.
     case sync(SyncProgress)
+    /// On-device semantic search indexing progress (all accounts). Never blocks anything.
+    case searchIndex(SearchIndexProgress)
     case connectivity(isOnline: Bool)
     /// New mail arrived (push). The UI inserts it if it belongs to the visible scope.
     case newConversation(ConversationSummary)
@@ -73,6 +75,10 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     func conversations(in scope: MailboxScope, after cursor: ListCursor?, limit: Int) async -> ConversationPage
     func conversation(_ id: ConversationKey) async throws -> ConversationDetail
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary]
+    /// Results as they improve: keyword and filter matches first, then (when a local semantic
+    /// index exists) the same list with meaning-based matches appended below it. Every later
+    /// list starts with the previous one unchanged, so rows on screen never move.
+    func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]>
 
     func enqueue(_ operation: MailOperation) async
     func retry(_ operation: OperationID) async
@@ -117,6 +123,18 @@ extension MailboxDataSource {
     public func undo(_ operation: OperationID) async -> Bool { false }
     public func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft? { nil }
     public func draftClosed(_ id: DraftID) async {}
+
+    /// One update: the plain `search` result.
+    public func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]> {
+        AsyncStream { continuation in
+            let task = Task {
+                let results = await self.search(query, in: scope)
+                if !Task.isCancelled { continuation.yield(results) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 /// Signs accounts in. Implemented by the live environment; absent on mock data.

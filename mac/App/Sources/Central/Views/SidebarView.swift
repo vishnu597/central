@@ -43,7 +43,7 @@ struct SidebarView: View {
         HStack(spacing: Space.xxs) {
             Spacer(minLength: Metrics.trafficLightsWidth)
             IconButton(.sidebar, label: "Hide sidebar", shortcut: ["ctrl", "cmd", "s"]) { model.perform(.toggleSidebar) }
-            IconButton(.compose, label: "New message", shortcut: ["c"]) { model.perform(.compose) }
+            IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
         }
         .padding(.horizontal, Space.s)
         .frame(height: Metrics.paneHeaderHeight)
@@ -64,7 +64,7 @@ private struct PaletteLauncher: View {
                     .font(TypeScale.callout)
                     .foregroundStyle(Palette.inkTertiary)
                 Spacer(minLength: 0)
-                KeyCombo(["cmd", "k"])
+                KeyCombo(model.shortcuts.tokens(.palette), style: model.shortcuts.style(.palette))
             }
             .padding(.leading, Space.s)
             .padding(.trailing, 5)
@@ -232,7 +232,7 @@ private struct SidebarFooter: View {
     var body: some View {
         let failed = model.failedSends
         let queued = model.outbox.values.filter { $0.state == .queued }
-        if model.syncOverall != nil || !failed.isEmpty || !queued.isEmpty {
+        if model.syncOverall != nil || model.searchIndexing != nil || !failed.isEmpty || !queued.isEmpty {
             VStack(alignment: .leading, spacing: Space.m) {
                 ForEach(failed) { item in
                     HStack(alignment: .firstTextBaseline, spacing: Space.s) {
@@ -257,6 +257,10 @@ private struct SidebarFooter: View {
                     ProgressRule("Syncing older mail",
                                  detail: "\(Formatting.count(sync.indexed)) of \(Formatting.count(sync.total)) messages",
                                  fraction: sync.fraction)
+                } else if let index = model.searchIndexing {
+                    ProgressRule("Indexing for search",
+                                 detail: "\(Formatting.count(index.indexed)) of \(Formatting.count(index.total)) messages",
+                                 fraction: index.fraction)
                 }
             }
             .padding(Space.m)

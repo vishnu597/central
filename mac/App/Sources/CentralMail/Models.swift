@@ -358,6 +358,18 @@ public struct SyncProgress: Sendable, Hashable {
     public var isComplete: Bool { indexed >= total }
 }
 
+/// How much of the mail store the on-device semantic index covers.
+public struct SearchIndexProgress: Sendable, Hashable {
+    public var indexed: Int
+    public var total: Int
+    public init(indexed: Int, total: Int) {
+        self.indexed = indexed
+        self.total = total
+    }
+    public var fraction: Double { total == 0 ? 1 : min(1, Double(indexed) / Double(total)) }
+    public var isComplete: Bool { indexed >= total }
+}
+
 public enum AttachmentDownload: Sendable, Hashable {
     case notDownloaded
     case downloading(Double)

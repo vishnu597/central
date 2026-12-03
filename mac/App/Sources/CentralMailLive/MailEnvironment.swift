@@ -23,6 +23,9 @@ public final class MailEnvironment: Sendable {
     public let router: MailProviderRouter
     public let coordinator: MailSyncCoordinator
     public let data: LiveMailboxDataSource
+    /// Background on-device embedding of messages for semantic search. nil when this Mac has
+    /// no usable NaturalLanguage model; keyword search works either way.
+    public let indexer: SemanticIndexer?
     public let auth: AuthConfiguration
     private let credentials: any CredentialStore
     private let session: URLSession?
@@ -40,7 +43,8 @@ public final class MailEnvironment: Sendable {
                 clock: any SyncClock = SystemClock(),
                 queueConfiguration: MailboxOperationQueue.Configuration = .init(),
                 outboxConfiguration: Outbox.Configuration = .init(),
-                draftReconcileDelay: Duration = .seconds(3)) throws {
+                draftReconcileDelay: Duration = .seconds(3),
+                semanticEmbedder: (any TextEmbedder)? = NLTextEmbedder.automatic()) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
@@ -55,12 +59,15 @@ public final class MailEnvironment: Sendable {
         let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, pollingInterval: pollingInterval)
         recoveryTarget.withLock { $0 = coordinator }
         let outboxFiles = directory.appendingPathComponent("Outbox", isDirectory: true)
+        let indexer = semanticEmbedder.map { SemanticIndexer(index: SemanticIndex(store: store, embedder: $0)) }
+        self.indexer = indexer
         self.store = store
         self.router = router
         self.engine = engine
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
-                                          outboxDirectory: outboxFiles, draftReconcileDelay: draftReconcileDelay)
+                                          outboxDirectory: outboxFiles, indexer: indexer,
+                                          draftReconcileDelay: draftReconcileDelay)
         self.auth = auth
         self.credentials = credentials
         self.session = session
@@ -85,11 +92,13 @@ public final class MailEnvironment: Sendable {
             guard let provider = try? makeProvider(for: account.provider, accountID: account.id) else { continue }
             await register(provider)
         }
+        await indexer?.schedule()
         await coordinator.syncAll()
         await coordinator.startPolling()
     }
 
     public func stop() async {
+        await indexer?.stop()
         await coordinator.stop()
         await engine.stop()
     }
@@ -161,6 +170,8 @@ public final class MailEnvironment: Sendable {
         await coordinator.remove(account: id)
         await router.remove(account: id)
         try await store.removeAccount(id: id)
+        // Vectors went with the messages (cascade); drop them from memory too.
+        try? await indexer?.index.reload()
         try? await credentials.delete(accountID: id.rawValue)
     }
 
