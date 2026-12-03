@@ -234,7 +234,10 @@ import Testing
         let env = try environment()
         _ = try await twoAccounts(env)
         #expect(await env.data.contactSuggestions("ali", limit: 5) == [Person(name: "Alice Liddell", email: "alice@example.com")])
-        #expect(await env.data.contactSuggestions("example", limit: 5).map(\.email).sorted() == ["alice@example.com", "bob@example.com", "carol@work.example"])
+        let all = await env.data.contactSuggestions("example", limit: 10).map(\.email)
+        // Correspondents, plus the user's own addresses (self-send is legitimate).
+        #expect(Set(["alice@example.com", "bob@example.com", "carol@work.example", "me@work.example"]).isSubset(of: Set(all)))
+        #expect(all.allSatisfy { $0.hasSuffix("example.com") || $0.hasSuffix("work.example") })
         await env.stop()
     }
 }

@@ -36,6 +36,54 @@ import Testing
         #expect(try await f.store.contactSuggestions(matching: "\"*)(", now: referenceNow).isEmpty)
     }
 
+    @Test func impersonatorsUsingMyNameDoNotCrowdOutMyOwnAddress() async throws {
+        // Observed: typing "vishnupb" offered 8 one-off spam senders whose display name was the
+        // user's own address local part, and never the user's own address.
+        let store = try CentralStore.temporary()
+        let me = try await store.addAccount(Account(provider: .gmail, emailAddress: "vishnupb597@gmail.com", displayName: "Vishnu PB"))
+        try await store.replaceSendIdentities([
+            SendIdentity(accountID: me.id, address: "vishnupb597@gmail.com", displayName: "Vishnu PB", isPrimary: true),
+            SendIdentity(accountID: me.id, address: "vishnupb@work.example", displayName: "Vishnu PB"),
+        ], accountID: me.id)
+        let meAddress = EmailAddress(name: "Vishnu PB", address: "vishnupb597@gmail.com")
+        var mail = (0..<10).map { i in
+            msg("spam\(i)", from: EmailAddress(name: "vishnupb597", address: "alert-\(i)-1894\(i)@hchfy\(i).zxy"),
+                to: [meAddress], subject: "Action required", body: "x", date: daysAgo(Double(i)))
+        }
+        // A repeat impersonator stays reachable but sinks to the bottom.
+        mail += [msg("spamA", from: EmailAddress(name: "VishnuPB", address: "alert-0980@ciben.rbq"), to: [meAddress],
+                     subject: "a", body: "x", date: daysAgo(1)),
+                 msg("spamB", from: EmailAddress(name: "VishnuPB", address: "alert-0980@ciben.rbq"), to: [meAddress],
+                     subject: "b", body: "x", date: daysAgo(2)),
+                 // A real person I write to, matching by name only.
+                 msg("s1", from: meAddress, to: [EmailAddress(name: "Vishnupb Fan Club", address: "club@fans.example")],
+                     subject: "c", body: "x", date: daysAgo(3), labels: ["SENT"]),
+                 // A stranger whose address matches, who wrote once without using my name.
+                 msg("r1", from: EmailAddress(name: "Newsletter", address: "vishnupb.news@letters.example"), to: [meAddress],
+                     subject: "d", body: "x", date: daysAgo(1))]
+        try await store.upsertMessages(mail, accountID: me.id)
+
+        let hits = try await store.contactSuggestions(matching: "vishnupb", now: referenceNow)
+        #expect(hits.map(\.address) == ["vishnupb597@gmail.com", "vishnupb@work.example", "club@fans.example",
+                                        "vishnupb.news@letters.example", "alert-0980@ciben.rbq"])
+        #expect(hits[0].name == "Vishnu PB")
+        #expect(!hits.contains { $0.address.hasSuffix(".zxy") })
+    }
+
+    @Test func addressMatchesOutrankNameOnlyMatchesAmongStrangers() async throws {
+        let f = try await Fixture.make()
+        try await f.store.upsertMessages([
+            msg("r1", from: EmailAddress(name: "Kim Lee", address: "promo@shop.example"), subject: "a", body: "a", date: daysAgo(1)),
+            msg("r2", from: EmailAddress(name: "Kim Lee", address: "promo@shop.example"), subject: "b", body: "b", date: daysAgo(1)),
+            msg("r3", from: EmailAddress(name: "K", address: "kim@acme.example"), subject: "c", body: "c", date: daysAgo(5)),
+        ], accountID: f.me.id)
+        #expect(try await f.store.contactSuggestions(matching: "kim", now: referenceNow).map(\.address)
+                == ["kim@acme.example", "promo@shop.example"])
+        // Own addresses and aliases are offered too.
+        #expect(try await f.store.contactSuggestions(matching: "me", now: referenceNow).map(\.address)
+                == ["me.alias@example.com", "me@example.com"])
+    }
+
     @Test func resyncingAMessageDoesNotCountItTwice() async throws {
         let f = try await Fixture.make()
         let m = msg("r1", from: sam, subject: "a", body: "a", date: daysAgo(1))

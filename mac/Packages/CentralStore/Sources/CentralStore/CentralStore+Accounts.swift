@@ -82,18 +82,25 @@ public struct ContactSuggestion: Sendable, Hashable {
 }
 
 extension CentralStore {
-    /// Contacts whose name or address has a word starting with each term of `text`, ranked by
-    /// how often and how recently the user exchanged mail with them (sending counts triple).
+    /// Contacts whose name or address has a word starting with each term of `text`, plus the
+    /// user's own addresses and send-as aliases (self-send is legitimate). Ranked so that:
+    /// people the user has sent to (and the user's own addresses) come first; within that,
+    /// address matches beat display-name-only matches, then frequency and recency (sending
+    /// counts most). Senders that never got mail from the user and only borrow one of the
+    /// user's own names or addresses as their display name (a common phishing pattern) are
+    /// hidden when they wrote once and pushed to the bottom otherwise.
     /// An FTS5 prefix probe; safe to call on every keystroke.
     public func contactSuggestions(matching text: String, accountID: AccountID? = nil, limit: Int = 8,
                                    now: Date = Date()) async throws -> [ContactSuggestion] {
         guard let match = ContactIndex.matchExpression(text) else { return [] }
+        let terms = ContactIndex.terms(text)
         return try await dbPool.read { db in
             var args: [any DatabaseValueConvertible] = [match]
             var accountClause = ""
             if let accountID { accountClause = " AND c.accountId = ?"; args.append(accountID) }
-            args += [now.timeIntervalSince1970, limit]
-            return try Row.fetchAll(db, sql: """
+            // Over-fetch so re-ranking can lift address matches out of a crowd of name-only hits.
+            args += [now.timeIntervalSince1970, max(limit * 8, 64)]
+            var hits = try Row.fetchAll(db, sql: """
                 SELECT c.address, c.name, SUM(c.sentCount) AS sent, SUM(c.receivedCount) AS received, MAX(c.lastSeen) AS seen
                 FROM contact_fts JOIN contact c ON c.id = contact_fts.rowid
                 WHERE contact_fts MATCH ?\(accountClause)
@@ -105,6 +112,53 @@ extension CentralStore {
                 ContactSuggestion(address: row["address"], name: row["name"], sentCount: row["sent"],
                                   receivedCount: row["received"], lastSeen: Date(timeIntervalSince1970: row["seen"]))
             }
+
+            // The user's own identities: candidates in their own right, and the names an impersonator borrows.
+            var accounts = try Account.fetchAll(db)
+            if let accountID { accounts = accounts.filter { $0.id == accountID } }
+            var own: [String: String] = [:]  // lower-cased address -> display name
+            for account in accounts {
+                for address in [account.emailAddress] + account.aliases where own[address.lowercased()] == nil {
+                    own[address.lowercased()] = account.displayName
+                }
+            }
+            let accountIDs = Set(accounts.map(\.id.rawValue))
+            for row in try Row.fetchAll(db, sql: "SELECT accountId, address, displayName FROM sendIdentity") {
+                let address = (row["address"] as String).lowercased()
+                guard accountIDs.contains(row["accountId"] as String) else { continue }
+                if own[address]?.isEmpty ?? true { own[address] = row["displayName"] }
+            }
+            var ownNames = Set<String>()
+            for (address, name) in own {
+                ownNames.insert(ContactIndex.normalized(address))
+                ownNames.insert(ContactIndex.normalized(String(address.prefix { $0 != "@" })))
+                if !ContactIndex.normalized(name).isEmpty { ownNames.insert(ContactIndex.normalized(name)) }
+            }
+            let known = Set(hits.map { $0.address.lowercased() })
+            for (address, name) in own.sorted(by: { $0.key < $1.key })
+            where !known.contains(address) && ContactIndex.matches(terms, words: ContactIndex.words(name + " " + address)) {
+                hits.append(ContactSuggestion(address: address, name: name, sentCount: 0, receivedCount: 0,
+                                              lastSeen: Date(timeIntervalSince1970: 0)))
+            }
+
+            let ranked: [(tier: Int, score: Double, hit: ContactSuggestion)] = hits.compactMap { hit in
+                let address = hit.address.lowercased()
+                let isOwn = own[address] != nil
+                let impersonates = !isOwn && hit.sentCount == 0 && ownNames.contains(ContactIndex.normalized(hit.name))
+                if impersonates && hit.receivedCount <= 1 { return nil }
+                let tier = impersonates ? 2 : (isOwn || hit.sentCount > 0) ? 0 : 1
+                let addressMatch = ContactIndex.matches(terms, words: ContactIndex.words(address))
+                let age = max(0, now.timeIntervalSince(hit.lastSeen)) / 2_592_000
+                let recency = isOwn && hit.sentCount == 0 ? 1 : 1 / (1 + age)
+                let score = Double(hit.sentCount * 10 + hit.receivedCount + 1 + (isOwn ? 10 : 0)) * recency * (addressMatch ? 4 : 1)
+                return (tier, score, hit)
+            }
+            return ranked.sorted {
+                $0.tier != $1.tier ? $0.tier < $1.tier
+                    : $0.score != $1.score ? $0.score > $1.score
+                    : $0.hit.lastSeen != $1.hit.lastSeen ? $0.hit.lastSeen > $1.hit.lastSeen
+                    : $0.hit.address < $1.hit.address
+            }.prefix(limit).map(\.hit)
         }
     }
 }
@@ -148,11 +202,27 @@ enum ContactIndex {
 
     /// `"jo"* "acme"*` for "Jo acme": every term must prefix-match a word of the name or address.
     static func matchExpression(_ text: String) -> String? {
-        let terms = text.lowercased()
-            .split(whereSeparator: { !($0.isLetter || $0.isNumber) })
-            .prefix(6)
-            .map { "\"\($0.replacingOccurrences(of: "\"", with: ""))\"*" }
+        let terms = terms(text).map { "\"\($0)\"*" }
         return terms.isEmpty ? nil : terms.joined(separator: " ")
+    }
+
+    /// The lower-cased letter/digit runs of the query (at most six), as FTS sees them.
+    static func terms(_ text: String) -> [String] {
+        Array(words(text).prefix(6))
+    }
+
+    static func words(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
+    }
+
+    /// Every term prefixes some word.
+    static func matches(_ terms: [String], words: [String]) -> Bool {
+        !terms.isEmpty && terms.allSatisfy { term in words.contains { $0.hasPrefix(term) } }
+    }
+
+    /// Letters and digits only, lower-cased: "Vishnu P.B." and "vishnupb" compare equal.
+    static func normalized(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 }
 
