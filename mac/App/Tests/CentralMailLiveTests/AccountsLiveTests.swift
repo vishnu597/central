@@ -215,8 +215,8 @@ import Testing
         #expect(await env.data.sendIdentities().first { $0.address == "team@example.com" }?.signature == "Cheers,\nTeam")
 
         // Sending with the alias puts it in From.
-        let draft = ComposeDraft(mode: .new, fromAccountID: g.id, to: ["bob@example.com"], cc: [], subject: "From the team",
-                                 body: "Hi\n\n-- \nCheers,\nTeam", fromAddress: "team@example.com", bcc: ["boss@example.com"])
+        let draft = ComposeDraft(mode: .new, fromAccountID: g.id, to: ["bob@example.com"], cc: [], bcc: ["boss@example.com"],
+                                 subject: "From the team", body: "Hi\n\n-- \nCheers,\nTeam", fromAddress: "team@example.com")
         await env.data.send(draft)
         _ = await env.engine.drainNow()
         let raw = try #require(gmail.sent.last)

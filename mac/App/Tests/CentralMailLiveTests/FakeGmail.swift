@@ -28,7 +28,6 @@ final class FakeGmail: @unchecked Sendable {
     /// draft id → (current message id, thread id, decoded raw MIME).
     private var drafts: [String: (messageID: String, threadID: String, raw: String)] = [:]
     private var draftCounter = 0
-    private var sent: [String] = []
     private(set) var draftRequests: [String] = []
 
     init(email: String = "me@example.com") {
@@ -66,7 +65,7 @@ final class FakeGmail: @unchecked Sendable {
     var draftIDs: [String] { lock.withLock { drafts.keys.sorted() } }
     func draftRaw(_ id: String) -> String? { lock.withLock { drafts[id]?.raw } }
     /// Decoded raw MIME of every `messages.send`.
-    var sentMessages: [String] { lock.withLock { sent } }
+    var sentMessages: [String] { lock.withLock { sentRaw } }
 
     func labels(ofThread thread: String) -> Set<String> {
         lock.withLock { messages.values.filter { $0.threadID == thread }.reduce(into: Set()) { $0.formUnion($1.labels) } }
@@ -132,10 +131,6 @@ final class FakeGmail: @unchecked Sendable {
                 guard let draft = drafts.removeValue(forKey: parts[1]) else { return (404, Data("{}".utf8)) }
                 messages[draft.messageID] = nil
                 return (204, Data())
-            case ("POST", "messages", 2) where parts[1] == "send":
-                let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-                sent.append(Self.decode(object["raw"] as? String ?? ""))
-                return json(["id": "sent-\(sent.count)", "threadId": object["threadId"] as? String ?? "st-\(sent.count)", "labelIds": ["SENT"]])
             case ("GET", "history", 1):
                 return json(["historyId": String(historyID)])
             case ("POST", "threads", 3) where parts[2] == "modify":
