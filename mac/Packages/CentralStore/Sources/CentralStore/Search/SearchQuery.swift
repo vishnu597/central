@@ -8,9 +8,10 @@ public enum SearchField: String, Sendable, Hashable, CaseIterable {
 
 public enum MessageStatus: String, Sendable, Hashable {
     case unread, read, starred, flagged
-    /// Conversation's last (non-draft) message is not from the user.
+    /// Conversation has inbound mail and the user hasn't sent anything after the latest
+    /// inbound message (its last non-draft message isn't from the user or an alias).
     case unreplied
-    /// Conversation contains both inbound mail and at least one message from the user.
+    /// Conversation has inbound mail and the user sent a message after the latest one.
     case replied
 }
 

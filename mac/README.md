@@ -16,7 +16,7 @@ composes them.
 | [`CentralAuth`](Packages/CentralAuth) | OAuth 2.0 + PKCE for public native clients (`OAuthClient`, which conforms to `AccessTokenProvider`), Google and Microsoft configurations, the browser sign-in (`WebAuthenticationSession`), and Keychain credential storage. |
 | [`CentralGmail`](Packages/CentralGmail) | Gmail REST client, MIME parsing/building, history-based sync and push hints. `GmailMailProvider` conforms to `MailProvider`. Gmail wire DTOs use a `Gmail` prefix and stay package-specific. |
 | [`CentralOutlook`](Packages/CentralOutlook) | Microsoft Graph client: per-folder delta sync, mutations, send coordination. `OutlookMailProvider` conforms to `MailProvider` and gets its tokens from `AccessTokenProvider` (CentralAuth's Microsoft configuration). Graph DTOs use a `Graph` prefix. |
-| [`CentralStore`](Packages/CentralStore) | GRDB/SQLite store: accounts, folders/labels, conversations, messages, attachments cache, sync cursors, and FTS5 search. Applies a `SyncBatch` and its cursor in one transaction, sweeps snapshot leftovers, and derives `ConversationState` for the sync engine. |
+| [`CentralStore`](Packages/CentralStore) | GRDB/SQLite store: accounts, folders/labels, conversations, messages, attachments cache, sync cursors, FTS5 search, and on-device semantic search (NaturalLanguage embeddings, background `SemanticIndexer`). Applies a `SyncBatch` and its cursor in one transaction, sweeps snapshot leftovers, and derives `ConversationState` for the sync engine. |
 | [`CentralSync`](Packages/CentralSync) | The durable optimistic operation queue (coalescing, retry/backoff, conflict resolution), outbox (idempotent sends, undo send), undo stack, connectivity/lifecycle handling, and `MailProviderRouter`. The router adapts any `MailProvider` to the engine's `MailProviderClient` and routes each call by account. |
 | [`CentralDesign`](Packages/CentralDesign) | Design tokens and shared SwiftUI components. |
 | [`App`](App) | `CentralMail` holds the UI models and the `MailboxDataSource`/`AccountConnecting` seams, plus the mock. `CentralMailLive` is the composition layer. `Central` is the SwiftUI app. |
@@ -51,6 +51,7 @@ UI (main actor)
  └─ AppModel ──▶ MailboxDataSource
                   └─ LiveMailboxDataSource (actor)
                        ├─ reads ──────────▶ CentralStore (keyset-paged lists, FTS5 search, cached bodies)
+                       ├─ search ─────────▶ keyword results now, semantic matches appended below (SemanticIndex)
                        ├─ actions/undo ───▶ SyncEngine ─ queue ─▶ StoreLocalMailbox (optimistic apply)
                        │                               └───────▶ MailProviderRouter ─▶ Gmail/Outlook MailProvider
                        ├─ send ───────────▶ SyncEngine ─ outbox ─▶ MailProviderRouter
@@ -61,6 +62,7 @@ MailSyncCoordinator (actor): provider.folders() → store; provider.sync(from: s
    Runs at launch, after sign-in, every 60 s, and on wake/reconnect/credential restore (engine recovery).
 ```
 
+- **Semantic search.** `MailEnvironment` creates a `SemanticIndexer` when a NaturalLanguage model is on the Mac. It indexes at background priority at launch and after every store change, and its progress shows in the sidebar footer and hint bar ("Indexing for search"). `MailboxDataSource.searchUpdates` streams keyword results first, then the same list with meaning-based matches appended; `AppModel` never moves rows already shown. No mail text leaves the machine.
 - **Threading.** `LiveLaunch.make()` returns a data source and a connector right away. It opens the store, the sync database and the engine in a detached task. All store, network and sync work runs on actors or GRDB's pools. Only the browser sign-in sheet runs on the main actor.
 - **Mock.** `MockMailboxDataSource` stays behind the same protocol. The app uses it with `-CentralMockData YES`, and automatically for `-CentralScene`/`-CentralSnapshot`, so demo scenes and window snapshots don't change.
 - **Sign-in.** Onboarding calls `LiveAccountConnector.connect(_:)`. That runs the CentralAuth browser flow under a fresh account ID, then `MailEnvironment.addAccount`. `addAccount` reads the provider profile, stores the account (or re-keys credentials onto an existing account with the same address), registers the provider, and starts the first sync.
