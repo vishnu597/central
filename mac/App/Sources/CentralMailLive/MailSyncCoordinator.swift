@@ -1,6 +1,7 @@
 import CentralStore
 import CentralSync
 import Foundation
+import os
 
 /// What incoming sync reports to the data source.
 public enum IncomingSyncEvent: Sendable, Hashable {
@@ -23,6 +24,7 @@ public enum IncomingSyncEvent: Sendable, Hashable {
 /// operations re-applied on top of the fresh server state, so incoming sync never
 /// visually reverts an optimistic action.
 public actor MailSyncCoordinator {
+    private static let log = Logger(subsystem: "studio.central.mac", category: "sync")
     public let store: CentralStore
     private let queue: MailboxOperationQueue?
     public let policy: PollingPolicy
@@ -103,7 +105,11 @@ public actor MailSyncCoordinator {
     /// A push channel reported a mailbox change: sync now (coalesced), unless the provider
     /// asked us to back off, in which case the next poll after `Retry-After` catches up.
     public func pushHint(_ account: AccountID) {
-        if let until = notBefore[account], until > now() { return }
+        if let until = notBefore[account], until > now() {
+            Self.log.info("push hint for \(account.rawValue, privacy: .public) deferred: backing off")
+            return
+        }
+        Self.log.info("push hint for \(account.rawValue, privacy: .public)\(self.active[account] != nil ? " (sync running; queued rerun)" : "", privacy: .public)")
         syncNow(account)
     }
 
@@ -146,8 +152,10 @@ public actor MailSyncCoordinator {
         repeat {
             rerun.remove(account)
             guard let provider = providers[account] else { break }
+            let started = ContinuousClock.now
             do {
                 try await synchronize(provider)
+                Self.log.info("sync pass for \(account.rawValue, privacy: .public) took \(String(describing: ContinuousClock.now - started), privacy: .public)")
                 notBefore[account] = nil
             } catch {
                 let mapped = MailProviderError.classify(error)

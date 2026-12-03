@@ -217,6 +217,7 @@ public actor GmailIdleWatcher {
 
     private func fireChange() async {
         pendingChange = nil
+        log.info("account \(self.accountID.rawValue, privacy: .public): IDLE change -> sync hint")
         await onChange()
     }
 
