@@ -22,7 +22,10 @@ struct CentralApp: App {
             _model = State(initialValue: AppModel(data: mock, mock: mock))
         } else {
             // Store, sync engine and providers open on a background task; the UI starts at once.
-            let live = LiveLaunch.make()
+            // A scripted benchmark launch never configures OAuth, so it can't reach a provider.
+            let live = BenchmarkLaunch.isEnabled
+                ? LiveLaunch.make(auth: AuthConfiguration(google: nil, microsoft: nil))
+                : LiveLaunch.make()
             _model = State(initialValue: AppModel(data: live.data, connector: live.connector))
         }
     }
@@ -74,6 +77,18 @@ struct CentralCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             item(.compose)
+        }
+        // ⌘Z: the text field's own undo while editing, the app's Undo (same as `z`) otherwise.
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") {
+                switch KeyRoutePolicy.undoRoute(textFocused: KeyRouter.textHasFocus(in: NSApp.keyWindow)) {
+                case .textField: NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                case .app: model.performUndo()
+                }
+            }
+            .keyboardShortcut("z")
+            Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         CommandGroup(after: .newItem) {
             Divider()
@@ -135,8 +150,8 @@ struct CentralCommands: Commands {
 
     @ViewBuilder
     private func item(_ command: Command) -> some View {
-        let title = command.title(in: model) + command.menuSuffix
-        if let shortcut = command.menuShortcut {
+        let title = command.title(in: model) + command.menuSuffix(model.shortcuts)
+        if let shortcut = model.shortcuts.menuShortcut(command) {
             Button(title) { model.perform(command) }
                 .keyboardShortcut(shortcut)
                 .disabled(!model.canPerform(command))
@@ -150,9 +165,9 @@ struct CentralCommands: Commands {
 extension Command {
     /// Single-key shortcuts can't be menu key equivalents (they'd fire while
     /// typing), so menus teach them in the title instead.
-    var menuSuffix: String {
-        guard menuShortcut == nil, !keys.isEmpty else { return "" }
-        let shown = keys.map(Keycap.display).joined(separator: keyStyle == .sequence ? " then " : "")
+    @MainActor func menuSuffix(_ shortcuts: KeyBindingStore) -> String {
+        guard shortcuts.menuShortcut(self) == nil, let key = shortcuts.binding(self, .key) else { return "" }
+        let shown = key.strokes.map { $0.tokens.map(Keycap.display).joined() }.joined(separator: " then ")
         return "   (\(shown))"
     }
 }

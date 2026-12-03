@@ -17,15 +17,19 @@ public struct SearchOptions: Sendable {
     /// first via the date index. Such queries (stopwords, 1–2 letter prefixes while typing)
     /// barely discriminate, and scoring every match would blow the latency budget.
     public var maxRankedMatches: Int
+    /// Map everyday phrases ("I haven't replied to", "with attachments", "last week") to
+    /// operators before parsing. See `NaturalLanguageQuery`.
+    public var naturalLanguage: Bool
     public var now: Date
     public var calendar: Calendar
 
     public init(
         limit: Int = 50, accountIDs: Set<AccountID>? = nil, prefixMatching: PrefixMatching = .lastTerm,
         recencyWeight: Double = 1.0, recencyHalfLifeDays: Double = 30, includeTrashAndSpam: Bool = false,
-        maxRankedMatches: Int = 20_000, now: Date = Date(), calendar: Calendar = .current
+        maxRankedMatches: Int = 20_000, naturalLanguage: Bool = true, now: Date = Date(), calendar: Calendar = .current
     ) {
         self.maxRankedMatches = maxRankedMatches
+        self.naturalLanguage = naturalLanguage
         self.limit = limit
         self.accountIDs = accountIDs
         self.prefixMatching = prefixMatching
@@ -71,13 +75,18 @@ public struct ConversationSearchHit: Sendable, Hashable, Identifiable {
     /// only matches among the newest candidates scanned, so it may be incomplete for long threads.
     public var matchedMessageIDs: [MessageRowID]
     public var score: Double
+    /// `.semantic` for conversations found only by the semantic index (appended below keyword hits).
+    public var source: SearchHit.Source = .keyword
     public var id: ConversationRowID { conversation.id! }
 }
 
 extension CentralStore {
     /// Parses Gmail-style syntax, e.g. `from:alex has:attachment budget`.
     public func parseQuery(_ text: String, options: SearchOptions = SearchOptions()) -> SearchQuery {
-        SearchQueryParser(prefixMatching: options.prefixMatching, calendar: options.calendar).parse(text)
+        let input = options.naturalLanguage ? NaturalLanguageQuery.rewrite(text) : text
+        var query = SearchQueryParser(prefixMatching: options.prefixMatching, calendar: options.calendar).parse(input)
+        query.raw = text
+        return query
     }
 
     /// Message-level keyword search: FTS5 MATCH + SQL filters, ranked by bm25 blended with
@@ -142,16 +151,16 @@ extension CentralStore {
     ) async throws -> SearchResults {
         var merged = initial.hits
         let query = initial.query
+        var appendFrom = merged.count
 
         if let semantic, !query.freeText.isEmpty {
-            let candidates = try await semantic.candidates(for: query, text: query.freeText, limit: options.limit)
-            if !candidates.isEmpty {
-                // Deterministic filters still apply to semantic candidates.
-                let ids = candidates.map(\.messageID)
-                let allowed = try await dbPool.read { db in
-                    try SearchExecutor(db: db, options: options)
-                        .messageHits(query.structuredFilters, restrictTo: ids, limit: ids.count)
-                }
+            let allowed = try await filteredSemanticHits(query, options: options, semantic: semantic,
+                                                         limit: Self.semanticFetchLimit(query, limit: options.limit))
+            if !allowed.isEmpty, policy == .appendOnly {
+                let shown = Set(merged.map(\.messageID))
+                merged += allowed.filter { !shown.contains($0.messageID) }
+            } else if !allowed.isEmpty {
+                let candidates = allowed
                 let allowedByID = Dictionary(allowed.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
                 // Reciprocal rank fusion of keyword and semantic rankings.
                 let k = 60.0
@@ -162,20 +171,22 @@ extension CentralStore {
                     hitByID[hit.messageID] = hit
                 }
                 for (rank, c) in candidates.enumerated() {
-                    guard var hit = allowedByID[c.messageID] else { continue }
+                    guard let hit = allowedByID[c.messageID] else { continue }
                     fused[c.messageID, default: 0] += 1 / (k + Double(rank + 1))
-                    if hitByID[c.messageID] == nil {
-                        hit.source = .semantic
-                        hitByID[c.messageID] = hit
-                    }
+                    if hitByID[c.messageID] == nil { hitByID[c.messageID] = hit }
                 }
                 merged = fused.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key > $1.key }
                     .prefix(options.limit)
                     .compactMap { id, score in hitByID[id].map { var h = $0; h.score = score; return h } }
+                appendFrom = 0
             }
         }
 
         if let reranker, !merged.isEmpty {
+            // Append-only never moves what's on screen: rerank just the appended tail.
+            let start = policy == .appendOnly ? min(appendFrom, merged.count) : 0
+            let fixed = Array(merged.prefix(start))
+            merged = Array(merged.dropFirst(start))
             let head = Array(merged.prefix(rerankDepth))
             let ids = head.map(\.messageID)
             let rows = try await dbPool.read { db in
@@ -187,7 +198,7 @@ extension CentralStore {
                 return RerankCandidate(hit: hit, subject: m.subject, snippet: m.snippet, from: m.from, date: m.internalDate)
             }
             let order = try await reranker.rerank(query: query, candidates: candidates)
-            merged = Self.apply(order: order, to: head) + merged.dropFirst(head.count)
+            merged = fixed + Self.apply(order: order, to: head) + merged.dropFirst(head.count)
         }
 
         if case .preserveTop(let n) = policy, n > 0 {
@@ -196,6 +207,94 @@ extension CentralStore {
             merged = pinned + merged.filter { !pinnedIDs.contains($0.messageID) }
         }
         return SearchResults(query: query, hits: Array(merged.prefix(options.limit)), ranking: initial.ranking)
+    }
+
+    /// More candidates when filters will discard most of them (`recruiters is:unreplied`).
+    static func semanticFetchLimit(_ query: SearchQuery, limit: Int) -> Int {
+        query.structuredFilters == nil ? max(limit * 2, 100) : max(limit * 8, 400)
+    }
+
+    /// Semantic candidates that pass the query's deterministic filters (and the options'
+    /// account scope, trash/spam rule), best first, as `.semantic` hits.
+    func filteredSemanticHits(
+        _ query: SearchQuery, options: SearchOptions, semantic: any SemanticCandidateProvider, limit: Int
+    ) async throws -> [SearchHit] {
+        let candidates = try await semantic.candidates(for: query, text: query.freeText, limit: limit)
+        guard !candidates.isEmpty else { return [] }
+        try Task.checkCancellation()
+        let ids = candidates.map(\.messageID)
+        let allowed = try await dbPool.read { db in
+            try SearchExecutor(db: db, options: options).messageHits(query.structuredFilters, restrictTo: ids, limit: ids.count)
+        }
+        let allowedByID = Dictionary(allowed.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<MessageRowID>()
+        return candidates.compactMap { c in
+            guard seen.insert(c.messageID).inserted, var hit = allowedByID[c.messageID] else { return nil }
+            hit.source = .semantic
+            hit.score = c.similarity
+            return hit
+        }
+    }
+
+    /// Conversation results right away (keyword + filters), then — if a semantic provider is
+    /// given — the same list with semantic-only matches appended below it.
+    ///
+    /// The refined list always starts with the initial list, unchanged and in the same order,
+    /// so a row the user is looking at or has selected never moves. At most `semanticLimit`
+    /// conversations are appended, each passing every deterministic filter in the query.
+    /// A `.refined` update is emitted only when something was appended.
+    public func searchConversationUpdates(
+        _ text: String, options: SearchOptions = SearchOptions(),
+        semantic: (any SemanticCandidateProvider)? = nil, semanticLimit: Int = 25
+    ) -> AsyncThrowingStream<ConversationSearchUpdate, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let query = self.parseQuery(text, options: options)
+                    let initial = try await self.dbPool.read { db in
+                        try SearchExecutor(db: db, options: options).conversationHits(query.root, limit: options.limit)
+                    }
+                    continuation.yield(.initial(initial))
+                    guard let semantic, semanticLimit > 0, !query.freeText.isEmpty else { continuation.finish(); return }
+                    let appended = try await self.semanticConversations(
+                        query, options: options, semantic: semantic, excluding: Set(initial.map(\.id)), limit: semanticLimit)
+                    try Task.checkCancellation()
+                    if !appended.isEmpty { continuation.yield(.refined(initial + appended)) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func semanticConversations(
+        _ query: SearchQuery, options: SearchOptions, semantic: any SemanticCandidateProvider,
+        excluding shown: Set<ConversationRowID>, limit: Int
+    ) async throws -> [ConversationSearchHit] {
+        let hits = try await filteredSemanticHits(query, options: options, semantic: semantic,
+                                                  limit: Self.semanticFetchLimit(query, limit: limit + shown.count))
+        // Best message per conversation, in similarity order.
+        var order: [ConversationRowID] = []
+        var grouped: [ConversationRowID: (score: Double, ids: [MessageRowID])] = [:]
+        for hit in hits where !shown.contains(hit.conversationID) {
+            if grouped[hit.conversationID] == nil {
+                guard order.count < limit else { continue }
+                order.append(hit.conversationID)
+                grouped[hit.conversationID] = (hit.score, [hit.messageID])
+            } else {
+                grouped[hit.conversationID]!.ids.append(hit.messageID)
+            }
+        }
+        guard !order.isEmpty else { return [] }
+        let wanted = order
+        let rows = try await dbPool.read { db in try Conversation.filter(wanted.contains(Column("id"))).fetchAll(db) }
+        let byID = Dictionary(rows.compactMap { c in c.id.map { ($0, c) } }, uniquingKeysWith: { a, _ in a })
+        return order.compactMap { id in
+            guard let c = byID[id], let g = grouped[id] else { return nil }
+            return ConversationSearchHit(conversation: c, matchedMessageIDs: g.ids, score: g.score, source: .semantic)
+        }
     }
 
     static func apply(order: [MessageRowID], to hits: [SearchHit]) -> [SearchHit] {

@@ -35,4 +35,16 @@ public actor MailProviderRouter: MailProviderClient {
     public func findSentMessage(messageIDHeader: String, account: AccountID) async throws -> SentMessageReceipt? {
         try await required(account).findSentMessage(messageIDHeader: messageIDHeader)
     }
+
+    public func saveDraft(_ message: OutgoingMessage, replacing existing: RemoteDraftRef?) async throws -> RemoteDraftRef {
+        try await required(message.accountID).saveDraft(message.draftRequest, replacing: existing)
+    }
+
+    public func deleteDraft(_ draftID: String, account: AccountID) async throws {
+        try await required(account).deleteDraft(draftID)
+    }
+
+    public func findDraft(messageIDHeader: String, account: AccountID) async throws -> RemoteDraftRef? {
+        try await required(account).findDraft(messageIDHeader: messageIDHeader)
+    }
 }

@@ -68,7 +68,7 @@ struct ComposerView: View {
                 .font(TypeScale.title)
                 .foregroundStyle(Palette.ink)
             Spacer()
-            SaveIndicator(state: composer.saveState)
+            SaveIndicator(state: composer.saveState, server: composer.serverState)
             IconButton(.close, label: "Close and keep draft", shortcut: ["esc"]) { model.closeComposer() }
         }
         .padding(.leading, Space.l)
@@ -240,6 +240,8 @@ struct ComposerView: View {
 
 private struct SaveIndicator: View {
     let state: ComposerModel.SaveState
+    /// The server copy; shown once the local save is done.
+    var server: DraftSyncState?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -250,8 +252,17 @@ private struct SaveIndicator: View {
                 PendingGlyph(size: 9)
                 Text("Saving").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
             case .saved(let date):
-                Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
-                Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                switch server {
+                case .failed:
+                    Icon(.failed, size: 10).foregroundStyle(Palette.brick)
+                    Text("Saved on this Mac — not synced").font(TypeScale.mono).foregroundStyle(Palette.brick)
+                case .savedLocally, .syncing:
+                    PendingGlyph(size: 9)
+                    Text("Saved on this Mac \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                case .synced, nil:
+                    Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
+                    Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                }
             case .failed:
                 Icon(.failed, size: 10).foregroundStyle(Palette.brick)
                 Text("Not saved — still on this Mac").font(TypeScale.mono).foregroundStyle(Palette.brick)

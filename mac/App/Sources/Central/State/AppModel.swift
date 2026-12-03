@@ -52,6 +52,8 @@ final class AppModel {
     var needsReconnect: Set<AccountID> = []
     /// Accounts with a browser sign-in in progress.
     var reconnecting: Set<AccountID> = []
+    /// Semantic search indexing (background, non-blocking). nil until the index reports.
+    var searchIndexProgress: SearchIndexProgress?
     var isOnline = true
     var collapsedAccounts: Set<AccountID> = []
     /// Accounts whose rarely used mailboxes (Spam, Trash …) are revealed.
@@ -60,7 +62,8 @@ final class AppModel {
     // Navigation
     var scope: MailboxScope = .unified(.inbox)
     var sidebarCursor: MailboxScope = .unified(.inbox)
-    var conversations: [ConversationSummary] = []
+    /// The loaded window of the current mailbox (`window.items`), newest first.
+    private(set) var conversations: [ConversationSummary] = []
     var hasLoadedList = false
     /// More rows exist below the loaded window.
     var listHasMore = false
@@ -104,14 +107,23 @@ final class AppModel {
     var shortcutsVisible = false
     var onboardingVisible: Bool
     /// First key of a two-key sequence (`g`, `*`).
-    var pendingPrefix: String?
+    var pendingPrefix: KeyStroke?
+    /// Every command's effective shortcut: defaults plus the user's overrides.
+    let shortcuts: KeyBindingStore
 
     // Tasks
     @ObservationIgnored private var listToken = UUID()
-    @ObservationIgnored private var listCursor: ListCursor?
     @ObservationIgnored private var loadingMore = false
     /// Rows fetched per page. The list never loads a whole mailbox.
     static let pageSize = 200
+    /// Keyset-paged slice of the mailbox behind `conversations`.
+    @ObservationIgnored private var window = ConversationWindow(pageSize: AppModel.pageSize, prefetchDistance: 100)
+    // Signpost intervals for the brief's latency targets (see `Perf`).
+    @ObservationIgnored let launchInterval = PerfInterval("Launch")
+    @ObservationIgnored private let openInterval = PerfInterval("OpenConversation")
+    @ObservationIgnored private let searchInterval = PerfInterval("Search")
+    @ObservationIgnored private let actionInterval = PerfInterval("MailboxAction")
+    @ObservationIgnored private var firstListRendered = false
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var markReadTask: Task<Void, Never>?
@@ -125,11 +137,16 @@ final class AppModel {
     /// replace it instead of leaving a stale "Archived · Undo" on screen.
     @ObservationIgnored private var actionToastOperation: OperationID?
 
-    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil, connector: (any AccountConnecting)? = nil) {
+    init(data: any MailboxDataSource, mock: MockMailboxDataSource? = nil, connector: (any AccountConnecting)? = nil,
+         shortcuts: KeyBindingStore = KeyBindingStore()) {
         self.data = data
+        self.shortcuts = shortcuts
+        assert(Command.allCases.allSatisfy { shortcuts.resolver.definition($0.bindingID) != nil },
+               "Every Command needs an entry in DefaultKeyBindings")
         self.mock = mock
         self.connector = connector
         self.onboardingVisible = !UserDefaults.standard.bool(forKey: "CentralOnboarded")
+        launchInterval.begin()
     }
 
     // MARK: - Lifecycle
@@ -166,7 +183,8 @@ final class AppModel {
 
     var cursorIndex: Int? {
         guard let cursorID else { return nil }
-        return visibleConversations.firstIndex { $0.id == cursorID }
+        if let searchResults { return searchResults.firstIndex { $0.id == cursorID } }
+        return window.position(of: cursorID)
     }
 
     var cursorConversation: ConversationSummary? {
@@ -283,6 +301,12 @@ final class AppModel {
         return SyncProgress(accountID: AccountID("all"), indexed: all.reduce(0) { $0 + $1.indexed }, total: all.reduce(0) { $0 + $1.total })
     }
 
+    /// Semantic indexing still in progress (nil when caught up or unavailable).
+    var searchIndexing: SearchIndexProgress? {
+        guard let p = searchIndexProgress, p.total > 0, !p.isComplete else { return nil }
+        return p
+    }
+
     var waitingChanges: Int {
         badges.values.filter { $0 == .queued }.count + outbox.values.filter { $0.state == .queued }.count
     }
@@ -312,14 +336,15 @@ final class AppModel {
         listToken = token
         let scope = self.scope
         let previousIndex = cursorIndex
-        // Refreshes keep the window the user has scrolled through; a new scope starts at one page.
-        let limit = resetCursor ? Self.pageSize : max(Self.pageSize, conversations.count)
+        // A new scope starts at one page; a refresh re-reads only the rows the user reached.
+        let limit = resetCursor ? Self.pageSize : window.refreshLimit
         let page = await data.conversations(in: scope, after: nil, limit: limit)
         guard token == listToken else { return }
-        let items = page.items
+        if resetCursor { window.clear() }
+        window.reset(with: page)
+        let items = window.items
         conversations = items
-        listCursor = page.next
-        listHasMore = page.next != nil
+        listHasMore = window.hasMore
         hasLoadedList = true
         guard searchResults == nil else { return }
         if resetCursor {
@@ -328,24 +353,53 @@ final class AppModel {
             let i = min(previousIndex ?? 0, max(items.count - 1, 0))
             setCursor(items.isEmpty ? nil : items[i].id)
         }
-        bulk = bulk.filter { id in items.contains { $0.id == id } }
+        bulk = bulk.filter { window.contains($0) }
     }
 
-    /// Fetches the next page when a row near the end of the loaded window appears.
+    /// Called as rows appear and as the cursor moves: records how far the user has reached
+    /// and prefetches the next keyset page once that is within `prefetchDistance` of the end.
     func loadMoreIfNeeded(_ id: ConversationKey) {
-        guard searchResults == nil, listHasMore, !loadingMore, let cursor = listCursor else { return }
-        guard let index = conversations.lastIndex(where: { $0.id == id }), index >= conversations.count - 40 else { return }
+        guard searchResults == nil else { return }
+        guard window.reach(id), !loadingMore, let cursor = window.next else { return }
         loadingMore = true
         let token = listToken, scope = self.scope
         Task {
             defer { loadingMore = false }
             let page = await data.conversations(in: scope, after: cursor, limit: Self.pageSize)
-            guard token == listToken else { return }
-            let known = Set(conversations.map(\.id))
-            conversations += page.items.filter { !known.contains($0.id) }
-            listCursor = page.next
-            listHasMore = page.next != nil
+            guard token == listToken, window.next == cursor else { return }
+            window.append(page)
+            conversations = window.items
+            listHasMore = window.hasMore
         }
+    }
+
+    /// The first list rows have been laid out. Ends the launch interval once.
+    func listRowsAppeared() {
+        guard !firstListRendered, hasLoadedList else { return }
+        firstListRendered = true
+        // Next main-queue turn: after SwiftUI has committed this frame.
+        DispatchQueue.main.async { [self] in
+            let elapsed = launchInterval.end()
+            Perf.log.info("first list rendered: \(elapsed?.milliseconds ?? -1, format: .fixed(precision: 1)) ms since init")
+            BenchmarkLaunch.firstListRendered(rows: conversations.count)
+            scheduleIdleMemoryLog()
+        }
+    }
+
+    /// Logs idle memory once the launch work has settled.
+    private func scheduleIdleMemoryLog() {
+        Task {
+            try? await Task.sleep(for: .seconds(BenchmarkLaunch.idleDelay))
+            let bytes = Perf.physFootprint() ?? 0
+            Perf.signposter.emitEvent("IdleMemory", "phys_footprint \(bytes) bytes")
+            Perf.log.info("idle phys_footprint: \(Perf.megabytes(bytes), format: .fixed(precision: 1)) MB")
+            BenchmarkLaunch.idleMemory(bytes: bytes)
+        }
+    }
+
+    /// The reader finished loading a message body of the conversation under the cursor.
+    func readerContentReady(_ id: ConversationKey) {
+        openInterval.end(id)
     }
 
     func setCursor(_ id: ConversationKey?) {
@@ -394,7 +448,8 @@ final class AppModel {
     private func loadDetail() {
         detailTask?.cancel()
         markReadTask?.cancel()
-        guard let id = cursorID else { detail = nil; return }
+        guard let id = cursorID else { detail = nil; openInterval.end(); return }
+        if detail?.id != id, !openInterval.isTiming(id) { openInterval.begin(id) }
         if let cached = detailCache[id], let summary = cursorConversation, cached.messages.count == summary.messageCount {
             var d = cached
             d.summary = summary
@@ -453,13 +508,15 @@ final class AppModel {
     /// data source's durable queue. The list never waits for the network.
     func perform(_ action: MailAction, on ids: [ConversationKey], label: String, silent: Bool = false) {
         guard !ids.isEmpty else { return }
+        actionInterval.begin()
+        defer { DispatchQueue.main.async { [actionInterval] in actionInterval.end() } }
         let removes = removesFromView(action)
         let idSet = Set(ids)
         let startIndex = cursorIndex
         let firstSubject = visibleConversations.first { $0.id == ids[0] }?.subject
 
         if removes {
-            conversations.removeAll { idSet.contains($0.id) }
+            if window.remove(idSet) > 0 { conversations = window.items }
             searchResults?.removeAll { idSet.contains($0.id) }
             bulk.subtract(idSet)
             if let cursorID, idSet.contains(cursorID) {
@@ -503,7 +560,8 @@ final class AppModel {
     }
 
     private func mutate(_ ids: Set<ConversationKey>, _ change: (inout ConversationSummary) -> Void) {
-        for i in conversations.indices where ids.contains(conversations[i].id) { change(&conversations[i]) }
+        window.update(ids, change)
+        conversations = window.items
         if searchResults != nil {
             for i in searchResults!.indices where ids.contains(searchResults![i].id) { change(&searchResults![i]) }
         }
@@ -594,7 +652,9 @@ final class AppModel {
         case .undo: undo()
         case .next: moveCursor(1)
         case .previous: moveCursor(-1)
-        case .open: withMotion(.settle) { focusMode = true; focusedPane = .reader }
+        case .open:
+            if isDraftsScope, let id = cursorID { resumeDraft(id) }
+            else { withMotion(.settle) { focusMode = true; focusedPane = .reader } }
         case .back: withMotion(.settle) { focusMode = false; focusedPane = .list }
         case .search: focus(.list); searchFocused = true
         case .palette: paletteVisible.toggle()
@@ -629,7 +689,7 @@ final class AppModel {
 
     // MARK: - Two-key sequences
 
-    func beginPrefix(_ key: String) {
+    func beginPrefix(_ key: KeyStroke) {
         pendingPrefix = key
         prefixTask?.cancel()
         prefixTask = Task {
@@ -647,6 +707,7 @@ final class AppModel {
     // MARK: - Search
 
     func searchInputChanged() {
+        searchInterval.begin()
         let (tokens, rest) = SearchQuery.extractTokens(from: searchInput)
         if !tokens.isEmpty {
             for t in tokens where !searchTokens.contains(t) { searchTokens.append(t) }
@@ -692,12 +753,24 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             let clock = ContinuousClock()
             let start = clock.now
-            let results = await data.search(query, in: nil)
-            guard !Task.isCancelled else { return }
-            searchElapsed = start.duration(to: clock.now)
-            searchResults = results
-            bulk.removeAll()
-            setCursor(results.first?.id)
+            var first = true
+            for await results in data.searchUpdates(query, in: nil) {
+                guard !Task.isCancelled else { return }
+                if first {
+                    first = false
+                    searchElapsed = start.duration(to: clock.now)
+                    searchResults = results
+                    bulk.removeAll()
+                    setCursor(results.first?.id)
+                    // After this frame commits, the first results are on screen.
+                    DispatchQueue.main.async { [searchInterval] in searchInterval.end() }
+                } else {
+                    // Later updates only append below what's shown (the data source keeps the
+                    // prefix), so the cursor and any selection stay where they are.
+                    searchResults = results
+                    if cursorID == nil { setCursor(results.first?.id) }
+                }
+            }
         }
     }
 
@@ -720,7 +793,7 @@ final class AppModel {
     // MARK: - Composer
 
     func openComposer(_ mode: ComposeMode) {
-        if let composer, !composer.draft.isEmpty { composer.flushSave() }
+        if let composer, !composer.draft.isEmpty { composer.finish() }
         let fallback = accounts.first?.id ?? AccountID("work")
         var draft = ComposeDraft(mode: mode, fromAccountID: fallback)
         if case .new = mode, case .mailbox(let a, _) = scope { draft.fromAccountID = a }
@@ -765,7 +838,7 @@ final class AppModel {
         if composer.draft.isEmpty {
             Task { await data.discardDraft(composer.draft.id) }
         } else {
-            composer.flushSave()
+            composer.finish()
             showToast(key: "draft", message: "Draft saved", detail: composer.draft.subject.isEmpty ? nil : composer.draft.subject, tone: .success, lifetime: 2.4)
         }
         withMotion(.present) { self.composer = nil }
@@ -783,6 +856,7 @@ final class AppModel {
 
     private func restoreDraft(_ draft: ComposeDraft) {
         composer = ComposerModel(draft: draft, data: data, identity: identity(of: draft))
+        composer?.flushSave() // the discard deleted it; save it again
         dismissToast(key: "draft")
     }
 
@@ -997,6 +1071,8 @@ final class AppModel {
             }
         case .sync(let p):
             syncProgress[p.accountID] = p
+        case .searchIndex(let p):
+            searchIndexProgress = p
         case .connectivity(let online):
             withMotion(.quick) { isOnline = online }
             if online {
@@ -1024,7 +1100,61 @@ final class AppModel {
                       lifetime: 12)
         case .accountsChanged:
             Task { await reloadAccounts() }
+        case .draftSync(let id, let state):
+            handleDraftSync(id, state)
+        case .draftChangedElsewhere(let id, let newer, let keptBoth):
+            handleDraftChangedElsewhere(id, newer: newer, keptBoth: keptBoth)
         }
+    }
+
+    // MARK: - Drafts
+
+    var isDraftsScope: Bool {
+        switch scope {
+        case .unified(let role): role == .drafts
+        case .mailbox(let account, let id): mailbox(account, id)?.role == .drafts
+        }
+    }
+
+    /// Reopens the draft under the cursor (Return / double-click in Drafts).
+    func resumeDraft(_ id: ConversationKey) {
+        Task {
+            guard let draft = await data.resumeDraft(id) else {
+                withMotion(.settle) { focusMode = true; focusedPane = .reader }
+                return
+            }
+            if let composer, composer.id != draft.id, !composer.draft.isEmpty { composer.finish() }
+            composer = ComposerModel(resuming: draft, data: data, identity: identity(of: draft))
+            paletteVisible = false
+        }
+    }
+
+    private func handleDraftSync(_ id: DraftID, _ state: DraftSyncState) {
+        if let composer, composer.id == id { composer.serverState = state }
+        guard let row = conversations.first(where: { $0.id.localDraftID == id })?.id else { return }
+        switch state {
+        case .savedLocally, .syncing: badges[row] = isOnline ? .pending : .queued
+        case .synced: badges[row] = nil
+        case .failed(let reason): badges[row] = .failed("Saved on this Mac only: \(reason)")
+        }
+    }
+
+    /// Last-writer rules live in the outbox; here we only keep an open composer honest:
+    /// a clean composer shows the newer version, an edited one keeps its text (both kept).
+    private func handleDraftChangedElsewhere(_ id: DraftID, newer: ComposeDraft?, keptBoth: Bool) {
+        if let composer, composer.id == id {
+            if keptBoth {
+                showToast(key: "draft-conflict", message: "Draft edited on another device",
+                          detail: "Both versions are kept in Drafts.", tone: .neutral, lifetime: 6)
+            } else if let newer, !composer.hasUnsavedEdits {
+                composer.replaceContent(newer)
+                showToast(key: "draft-conflict", message: "Draft updated from another device", tone: .neutral, lifetime: 3)
+            }
+        } else if keptBoth {
+            showToast(key: "draft-conflict", message: "A draft was edited here and on another device",
+                      detail: "Both versions are kept in Drafts.", tone: .neutral, lifetime: 6)
+        }
+        if isDraftsScope { Task { await reloadList() } }
     }
 
     private func handleOutbox(_ item: OutboxItem) {

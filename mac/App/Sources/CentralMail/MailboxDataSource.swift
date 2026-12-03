@@ -6,6 +6,8 @@ public enum MailEvent: Sendable {
     case operation(OperationID, OperationState)
     /// Background indexing progress for an account.
     case sync(SyncProgress)
+    /// On-device semantic search indexing progress (all accounts). Never blocks anything.
+    case searchIndex(SearchIndexProgress)
     case connectivity(isOnline: Bool)
     /// New mail arrived (push). The UI inserts it if it belongs to the visible scope.
     case newConversation(ConversationSummary)
@@ -18,6 +20,11 @@ public enum MailEvent: Sendable {
     case authenticationRequired(AccountID)
     /// Accounts or their send-as identities changed (alias list refreshed, account removed).
     case accountsChanged
+    /// A saved draft's server copy changed state (saved locally → syncing → synced / failed).
+    case draftSync(DraftID, DraftSyncState)
+    /// A draft was changed (or deleted, `nil`) on another device. `keptBoth` means it was also
+    /// edited here, so both versions were kept as separate drafts.
+    case draftChangedElsewhere(DraftID, ComposeDraft?, keptBoth: Bool)
 }
 
 /// Position after the last row of a page. Opaque to the UI.
@@ -70,6 +77,10 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     func conversations(in scope: MailboxScope, after cursor: ListCursor?, limit: Int) async -> ConversationPage
     func conversation(_ id: ConversationKey) async throws -> ConversationDetail
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary]
+    /// Results as they improve: keyword and filter matches first, then (when a local semantic
+    /// index exists) the same list with meaning-based matches appended below it. Every later
+    /// list starts with the previous one unchanged, so rows on screen never move.
+    func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]>
 
     func enqueue(_ operation: MailOperation) async
     func retry(_ operation: OperationID) async
@@ -78,8 +89,16 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     /// case the caller enqueues the inverse action itself.
     func undo(_ operation: OperationID) async -> Bool
 
+    /// Durably saves the composer's latest content on this Mac (then syncs it to the server
+    /// in the background). Returns when the local save is committed.
     func saveDraft(_ draft: ComposeDraft) async throws -> Date
+    /// Discards a draft here and on the server.
     func discardDraft(_ id: DraftID) async
+    /// The draft behind a row in a Drafts list, ready to reopen in the composer (importing a
+    /// server draft created elsewhere if needed). `nil` if the row isn't a draft.
+    func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft?
+    /// The composer for this draft closed (its server copy may now follow remote edits).
+    func draftClosed(_ id: DraftID) async
     /// Hand a draft to the outbox. Must be idempotent per `DraftID` so a retry
     /// can never produce a duplicate send.
     func send(_ draft: ComposeDraft) async
@@ -117,6 +136,20 @@ extension MailboxDataSource {
     }
     public func setSignature(_ signature: String?, account: AccountID, address: String) async {}
     public func contactSuggestions(_ text: String, limit: Int) async -> [Person] { [] }
+    public func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft? { nil }
+    public func draftClosed(_ id: DraftID) async {}
+
+    /// One update: the plain `search` result.
+    public func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]> {
+        AsyncStream { continuation in
+            let task = Task {
+                let results = await self.search(query, in: scope)
+                if !Task.isCancelled { continuation.yield(results) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 /// Signs accounts in. Implemented by the live environment; absent on mock data.

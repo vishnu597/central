@@ -20,4 +20,24 @@ public protocol MailProviderClient: Sendable {
     /// (Gmail: `rfc822msgid:` search in SENT; Graph: `internetMessageId eq '…'`).
     /// Used to make sends idempotent after crashes and ambiguous failures.
     func findSentMessage(messageIDHeader: String, account: AccountID) async throws -> SentMessageReceipt?
+
+    // MARK: Server drafts
+
+    /// Create (`existing == nil`) or replace the server draft for `message`, uploading
+    /// `message.draftRequest` (its latest content under its draft header).
+    func saveDraft(_ message: OutgoingMessage, replacing existing: RemoteDraftRef?) async throws -> RemoteDraftRef
+    /// Delete a server draft; `notFound` means it's already gone.
+    func deleteDraft(_ draftID: String, account: AccountID) async throws
+    /// The draft created with `messageIDHeader` (a draft header), after an ambiguous create.
+    func findDraft(messageIDHeader: String, account: AccountID) async throws -> RemoteDraftRef?
+}
+
+extension MailProviderClient {
+    public func saveDraft(_ message: OutgoingMessage, replacing existing: RemoteDraftRef?) async throws -> RemoteDraftRef {
+        throw MailProviderError.permanent("Server drafts aren't supported for this account")
+    }
+    public func deleteDraft(_ draftID: String, account: AccountID) async throws {
+        throw MailProviderError.permanent("Server drafts aren't supported for this account")
+    }
+    public func findDraft(messageIDHeader: String, account: AccountID) async throws -> RemoteDraftRef? { nil }
 }

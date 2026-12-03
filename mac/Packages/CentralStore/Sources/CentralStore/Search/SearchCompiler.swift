@@ -182,7 +182,7 @@ struct SearchCompiler {
             case .unreplied:
                 return "EXISTS (SELECT 1 FROM conversation rc WHERE rc.id = m.conversationId AND rc.lastMessageIsFromMe = 0 AND rc.lastInboundDate IS NOT NULL)"
             case .replied:
-                return "EXISTS (SELECT 1 FROM conversation rc WHERE rc.id = m.conversationId AND rc.lastOutboundDate IS NOT NULL AND rc.lastInboundDate IS NOT NULL)"
+                return "EXISTS (SELECT 1 FROM conversation rc WHERE rc.id = m.conversationId AND rc.lastMessageIsFromMe = 1 AND rc.lastInboundDate IS NOT NULL)"
             }
         case .before(let date):
             args.append(date.timeIntervalSince1970)

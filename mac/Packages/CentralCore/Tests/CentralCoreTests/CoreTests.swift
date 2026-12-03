@@ -44,6 +44,35 @@ import Testing
     #expect(EmailAddress.parse("carol@example.com (Carol)") == EmailAddress("carol@example.com", name: "Carol"))
 }
 
+private struct DraftlessProvider: MailProvider {
+    let kind = ProviderKind.gmail
+    let accountID: AccountID = "acc"
+    func accountProfile() -> ProviderAccountProfile { ProviderAccountProfile(emailAddress: "me@example.com") }
+    func folders() -> [RemoteFolder] { [] }
+    func sync(from cursors: [SyncCursor], receive: @Sendable (ProviderSyncEvent) async throws -> Void) async throws {}
+    func message(providerMessageID: String) throws -> RemoteMessage { throw MailProviderError.notFound }
+    func apply(_ action: MailboxAction, to conversations: [ConversationID]) {}
+    func send(_ request: SendRequest) -> SentMessageReceipt { SentMessageReceipt(remoteMessageID: "x") }
+    func findSentMessage(messageIDHeader: String) -> SentMessageReceipt? { nil }
+    func attachment(providerMessageID: String, providerAttachmentID: String) -> Data { Data() }
+}
+
+@Test func providersWithoutServerDraftsReportThemUnsupported() async throws {
+    let provider: any MailProvider = DraftlessProvider()
+    let request = SendRequest(accountID: "acc", messageIDHeader: "<d@x>", from: EmailAddress("me@example.com"))
+    await #expect(throws: MailProviderError.permanent("Server drafts aren't supported for this account")) {
+        try await provider.saveDraft(request, replacing: nil)
+    }
+    #expect(try await provider.drafts().isEmpty)
+    #expect(try await provider.findDraft(messageIDHeader: "<d@x>") == nil)
+}
+
+@Test func remoteDraftRefRoundTrips() throws {
+    let ref = RemoteDraftRef(draftID: "r-1", messageID: "m-1", conversationID: "t-1", version: "m-1", messageIDHeader: "<d@x>")
+    let data = try JSONEncoder().encode(ref)
+    #expect(try JSONDecoder().decode(RemoteDraftRef.self, from: data) == ref)
+}
+
 @Test func sendIdentityPrefersCustomSignature() {
     var identity = SendIdentity(accountID: "acc", address: "Me@Example.com", providerSignature: "From Gmail")
     #expect(identity.signature == "From Gmail")

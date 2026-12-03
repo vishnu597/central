@@ -36,6 +36,9 @@ public final class MailEnvironment: Sendable {
     public let router: MailProviderRouter
     public let coordinator: MailSyncCoordinator
     public let data: LiveMailboxDataSource
+    /// Background on-device embedding of messages for semantic search. nil when this Mac has
+    /// no usable NaturalLanguage model; keyword search works either way.
+    public let indexer: SemanticIndexer?
     public let auth: AuthConfiguration
     private let credentials: any CredentialStore
     private let session: URLSession?
@@ -52,7 +55,10 @@ public final class MailEnvironment: Sendable {
                 session: URLSession? = nil, gmailBaseURL: URL? = nil, graphBaseURL: URL? = nil,
                 pollingInterval: Duration = .seconds(60),
                 clock: any SyncClock = SystemClock(),
-                queueConfiguration: MailboxOperationQueue.Configuration = .init()) throws {
+                queueConfiguration: MailboxOperationQueue.Configuration = .init(),
+                outboxConfiguration: Outbox.Configuration = .init(),
+                draftReconcileDelay: Duration = .seconds(3),
+                semanticEmbedder: (any TextEmbedder)? = NLTextEmbedder.automatic()) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
@@ -62,16 +68,20 @@ public final class MailEnvironment: Sendable {
         let engine = SyncEngine.make(
             persistence: persistence, local: StoreLocalMailbox(store: store), provider: router,
             reachability: reachability, lifecycle: lifecycle, clock: clock, queueConfiguration: queueConfiguration,
+            outboxConfiguration: outboxConfiguration,
             recovery: { _ in await recoveryTarget.withLock { $0 }?.syncAll() })
         let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, pollingInterval: pollingInterval)
         recoveryTarget.withLock { $0 = coordinator }
         let outboxFiles = directory.appendingPathComponent("Outbox", isDirectory: true)
+        let indexer = semanticEmbedder.map { SemanticIndexer(index: SemanticIndex(store: store, embedder: $0)) }
+        self.indexer = indexer
         self.store = store
         self.router = router
         self.engine = engine
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
-                                          outboxDirectory: outboxFiles)
+                                          outboxDirectory: outboxFiles, indexer: indexer,
+                                          draftReconcileDelay: draftReconcileDelay)
         self.outboxDirectory = outboxFiles
         self.auth = auth
         self.credentials = credentials
@@ -99,6 +109,7 @@ public final class MailEnvironment: Sendable {
             await register(provider)
             registered.append(provider)
         }
+        await indexer?.schedule()
         await coordinator.syncAll()
         await coordinator.startPolling()
         // Aliases and signatures change rarely; refresh them once per launch, off the sync path.
@@ -108,6 +119,7 @@ public final class MailEnvironment: Sendable {
     }
 
     public func stop() async {
+        await indexer?.stop()
         await coordinator.stop()
         await engine.stop()
     }
@@ -217,6 +229,8 @@ public final class MailEnvironment: Sendable {
         }
         let kind = try await store.account(id: id)?.provider
         try await store.removeAccount(id: id)
+        // Vectors went with the messages (cascade); drop them from memory too.
+        try? await indexer?.index.reload()
         // Revocation is best effort (it needs the network); the Keychain item goes regardless.
         if let kind, let client = tokenClient(for: kind) { try? await client.disconnect(accountID: id, revoke: true) }
         try await credentials.delete(accountID: id.rawValue)

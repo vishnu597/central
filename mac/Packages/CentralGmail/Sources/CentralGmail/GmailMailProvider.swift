@@ -219,6 +219,66 @@ public struct GmailMailProvider: MailProvider {
         }
     }
 
+    // MARK: Drafts
+
+    /// `users.drafts.create` / `users.drafts.update` with the full MIME message (attachments
+    /// included). The draft header goes in the MIME `Message-ID`, so `findDraft` can recover
+    /// a create whose response was lost. Gmail gives each update a new message id, which is
+    /// also the draft's `version`.
+    public func saveDraft(_ request: SendRequest, replacing existing: RemoteDraftRef?) async throws -> RemoteDraftRef {
+        let client = client
+        return try await mapped {
+            let wire: RFC5322Message
+            do { wire = try MessageBuilder.build(try Self.outgoingMail(request)) }
+            catch { throw MailProviderError.permanent("Couldn't build the draft: \(error)") }
+            let thread = request.conversationID?.rawValue
+            let draft = if let existing { try await client.updateDraft(id: existing.draftID, message: wire, threadID: thread) }
+                        else { try await client.createDraft(wire, threadID: thread) }
+            return Self.ref(draft, header: request.messageIDHeader)
+        }
+    }
+
+    public func deleteDraft(_ draftID: String) async throws {
+        try await mapped { try await client.deleteDraft(id: draftID) }
+    }
+
+    public func drafts() async throws -> [RemoteDraftRef] {
+        let client = client
+        return try await mapped {
+            var refs: [RemoteDraftRef] = [], token: String?, seen = Set<String>()
+            repeat {
+                let page = try await client.listDrafts(pageToken: token, pageSize: 500)
+                refs += page.items.map { Self.ref($0, header: nil) }
+                token = page.nextPageToken
+                if let token, !seen.insert(token).inserted { throw MailProviderError.transient("Gmail drafts paging loop") }
+            } while token != nil && refs.count < 10_000
+            return refs
+        }
+    }
+
+    public func draft(id: String) async throws -> RemoteDraft {
+        let client = client
+        return try await mapped {
+            let draft = try await client.getDraft(id: id, format: .full)
+            let message = try await Self.remoteMessage(draft.message, client: client)
+            return RemoteDraft(ref: Self.ref(draft, header: message.rfc822MessageId), message: message)
+        }
+    }
+
+    public func findDraft(messageIDHeader: String) async throws -> RemoteDraftRef? {
+        guard !messageIDHeader.contains(where: { $0.isWhitespace || $0 == "\"" }) else { return nil }
+        return try await mapped {
+            try await client.listDrafts(query: "rfc822msgid:\(messageIDHeader)", pageSize: 5).items.first
+                .map { Self.ref($0, header: messageIDHeader) }
+        }
+    }
+
+    static func ref(_ draft: GmailDraft, header: String?) -> RemoteDraftRef {
+        RemoteDraftRef(draftID: draft.id, messageID: draft.message.id,
+                       conversationID: draft.message.threadID.map(ConversationID.init), version: draft.message.id,
+                       messageIDHeader: header, updatedAt: draft.message.receivedAt)
+    }
+
     // MARK: Attachments
 
     public func attachment(providerMessageID: String, providerAttachmentID: String) async throws -> Data {

@@ -18,6 +18,10 @@ public enum CancelSendResult: Sendable, Hashable {
 }
 
 public struct OutboxProcessReport: Sendable, Hashable {
+    /// Server-draft uploads (create or update) that succeeded.
+    public var draftsUploaded = 0
+    /// Server drafts deleted after a send or a discard.
+    public var draftsDeleted = 0
     public var attempted = 0
     public var sent = 0
     /// Ambiguous attempts resolved by finding the message already on the server.
@@ -46,6 +50,12 @@ public actor Outbox {
         public var authRetryDelay: TimeInterval = 60
         /// Sent records are kept this long (for "Sent ✓" UI / diagnostics) then pruned.
         public var sentRetention: TimeInterval = 24 * 60 * 60
+        /// Server drafts: how long after an edit the latest revision is uploaded. Saves
+        /// inside the window coalesce, so continuous typing uploads at most once per window.
+        public var draftUploadDelay: TimeInterval = 2
+        /// Server-draft upload/delete backoff. After `maxAttempts` the draft is marked
+        /// `failed` (still safe locally) until the next edit or `retryDraftSync`.
+        public var draftRetryPolicy = RetryPolicy(baseDelay: 5, maxDelay: 600, maxAttempts: 8)
 
         public init() {}
     }
@@ -102,12 +112,21 @@ public actor Outbox {
                 try persistence.saveOutgoingMessage(message)
             case .sent:
                 let sentAt = message.receipt?.sentAt ?? message.updatedAt
-                if now.timeIntervalSince(sentAt) > configuration.sentRetention {
+                // Keep a sent record until its server draft is cleaned up (bounded).
+                let cleanupPending = message.serverDraft?.mayExistOnServer == true
+                    && now.timeIntervalSince(sentAt) < 7 * 24 * 60 * 60
+                if now.timeIntervalSince(sentAt) > configuration.sentRetention, !cleanupPending {
                     try persistence.deleteOutgoingMessage(message.id)
                     continue
                 }
-            case .draft, .queued, .failed:
+            case .draft, .queued, .failed, .discarded:
                 break
+            }
+            // An upload interrupted by the crash is retried (and verified, if it was a create).
+            if message.serverDraft?.status == .syncing {
+                message.serverDraft?.status = .pending
+                message.serverDraft?.nextAttemptAt = now
+                try persistence.saveOutgoingMessage(message)
             }
             messages[message.id] = message
         }
@@ -131,6 +150,7 @@ public actor Outbox {
 
     /// Creates and persists a new draft with a fresh Message-ID.
     public func createDraft(
+        id: OutgoingMessageID = OutgoingMessageID(),
         account: AccountID,
         from: EmailAddress,
         to: [EmailAddress] = [],
@@ -141,16 +161,22 @@ public actor Outbox {
         attachments: [OutgoingAttachment] = [],
         inReplyTo: String? = nil,
         references: [String] = [],
-        conversationID: ConversationID? = nil
+        conversationID: ConversationID? = nil,
+        context: DraftContext? = nil
     ) throws -> OutgoingMessage {
         guard isStarted else { throw OutboxError.notStarted }
-        let message = OutgoingMessage(
-            accountID: account, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
+        if messages[id] != nil { throw OutboxError.invalidTransition(id, from: messages[id]!.status) }
+        var message = OutgoingMessage(
+            id: id, accountID: account, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
             attachments: attachments, inReplyTo: inReplyTo, references: references,
             conversationID: conversationID, createdAt: clock.now)
+        message.context = context
+        message.serverDraft = ServerDraftSync(
+            domain: from.domain, nextAttemptAt: clock.now.addingTimeInterval(configuration.draftUploadDelay))
         try persistence.saveOutgoingMessage(message)
         messages[message.id] = message
         events.yield(.outgoingChanged(message))
+        signalWork()
         return message
     }
 
@@ -168,20 +194,35 @@ public actor Outbox {
         message.failureReason = nil
         message.revision += 1
         message.updatedAt = clock.now
+        scheduleUpload(&message)
         try persistence.saveOutgoingMessage(message)
         messages[message.id] = message
         events.yield(.outgoingChanged(message))
+        signalWork()
         return message
     }
 
+    /// Discards a draft. If a server copy exists (or may exist), the record stays as a
+    /// `discarded` tombstone until that copy is deleted, so the draft can't reappear.
     public func discardDraft(_ id: OutgoingMessageID) throws {
-        guard let message = messages[id] else { throw OutboxError.messageNotFound(id) }
+        guard var message = messages[id] else { throw OutboxError.messageNotFound(id) }
         guard message.status == .draft || message.status == .failed else {
             throw OutboxError.notEditable(id, message.status)
         }
-        try persistence.deleteOutgoingMessage(id)
-        messages[id] = nil
+        guard message.serverDraft?.mayExistOnServer == true || message.serverDraft?.status == .syncing else {
+            try persistence.deleteOutgoingMessage(id)
+            messages[id] = nil
+            events.yield(.outgoingDiscarded(id))
+            return
+        }
+        message.status = .discarded
+        message.updatedAt = clock.now
+        message.serverDraft?.attempts = 0
+        message.serverDraft?.nextAttemptAt = clock.now
+        try persistence.saveOutgoingMessage(message)
+        messages[id] = message
         events.yield(.outgoingDiscarded(id))
+        signalWork()
     }
 
     // MARK: - Sending
@@ -246,13 +287,22 @@ public actor Outbox {
 
         while !isPaused, !report.encounteredOffline {
             let now = clock.now
-            guard
-                let next = messages.values
-                    .filter({ isDue($0, at: now) })
-                    .sorted(by: { ($0.sendAt ?? .distantPast, $0.createdAt) < ($1.sendAt ?? .distantPast, $1.createdAt) })
-                    .first
+            // Sends first: they're what the user is waiting on. Draft uploads/cleanup after.
+            if let next = messages.values
+                .filter({ isDue($0, at: now) })
+                .sorted(by: { ($0.sendAt ?? .distantPast, $0.createdAt) < ($1.sendAt ?? .distantPast, $1.createdAt) })
+                .first
+            {
+                await attempt(next.id, report: &report)
+                continue
+            }
+            guard let draft = messages.values
+                .filter({ draftWork(for: $0, at: now) != nil })
+                .sorted(by: { ($0.serverDraft?.nextAttemptAt ?? .distantPast, $0.createdAt)
+                    < ($1.serverDraft?.nextAttemptAt ?? .distantPast, $1.createdAt) })
+                .first
             else { break }
-            await attempt(next.id, report: &report)
+            await performDraftWork(draft.id, report: &report)
         }
         return report
     }
@@ -292,6 +342,11 @@ public actor Outbox {
 
     private func markSent(_ message: inout OutgoingMessage, receipt: SentMessageReceipt) {
         message.status = .sent
+        // Exactly one message went out; now remove the server draft it was written in.
+        if message.serverDraft?.mayExistOnServer == true {
+            message.serverDraft?.attempts = 0
+            message.serverDraft?.nextAttemptAt = clock.now
+        }
         message.receipt = receipt
         message.requiresVerification = false
         message.lastError = nil
@@ -342,10 +397,445 @@ public actor Outbox {
     }
 
     public func nextEligibleDate() -> Date? {
-        messages.values
+        let sends = messages.values
             .filter { $0.status == .queued && !suspendedAccounts.contains($0.accountID) }
             .map { max($0.sendAt ?? .distantPast, $0.nextAttemptAt ?? .distantPast) }
-            .min()
+        let drafts = messages.values
+            .filter { draftWork(for: $0, at: .distantFuture) != nil }
+            .map { $0.serverDraft?.nextAttemptAt ?? .distantPast }
+        return (sends + drafts).min()
+    }
+
+    // MARK: - Server drafts
+
+    enum DraftWork { case upload, delete }
+
+    private func draftWork(for message: OutgoingMessage, at now: Date) -> DraftWork? {
+        guard let sync = message.serverDraft, sync.status != .syncing,
+              !suspendedAccounts.contains(message.accountID),
+              (sync.nextAttemptAt ?? .distantPast) <= now else { return nil }
+        switch message.status {
+        case .draft, .failed:
+            return sync.status == .pending && message.hasUnsyncedEdits ? .upload : nil
+        case .sent:
+            return sync.mayExistOnServer ? .delete : nil
+        case .discarded:
+            return .delete
+        case .queued, .sending:
+            // Sending supersedes the draft copy; it's deleted once the send succeeds.
+            return nil
+        }
+    }
+
+    /// Marks the latest revision for upload. Saves inside the upload window coalesce into one
+    /// upload; an upload already in flight picks up the newer revision when it completes.
+    private func scheduleUpload(_ message: inout OutgoingMessage) {
+        var sync = message.serverDraft ?? ServerDraftSync(domain: message.from.domain)
+        if sync.status != .syncing {
+            let due = clock.now.addingTimeInterval(configuration.draftUploadDelay)
+            if sync.status != .pending || (sync.nextAttemptAt ?? .distantFuture) > due { sync.nextAttemptAt = due }
+            if sync.status == .failed { sync.attempts = 0 }
+            sync.status = .pending
+        }
+        message.serverDraft = sync
+    }
+
+    private func performDraftWork(_ id: OutgoingMessageID, report: inout OutboxProcessReport) async {
+        guard let message = messages[id], let work = draftWork(for: message, at: clock.now) else { return }
+        switch work {
+        case .upload: await uploadDraft(message, report: &report)
+        case .delete: await deleteServerDraft(message, report: &report)
+        }
+    }
+
+    /// Uploads the current revision: create on first upload (with a write-ahead marker so a
+    /// crash or timeout is resolved by lookup, never by a duplicate create), update afterwards.
+    private func uploadDraft(_ snapshot: OutgoingMessage, report: inout OutboxProcessReport) async {
+        var message = snapshot
+        var sync = message.serverDraft ?? ServerDraftSync(domain: message.from.domain)
+        let revision = message.revision
+        let priorAmbiguity = sync.createMayHaveSucceeded
+        var existing = sync.ref
+        sync.status = .syncing
+        if existing == nil { sync.createMayHaveSucceeded = true }
+        message.serverDraft = sync
+        guard persistDraftState(message) else { return }
+        do {
+            if existing == nil, priorAmbiguity,
+               let found = try await provider.findDraft(messageIDHeader: message.draftMessageIDHeader, account: message.accountID) {
+                existing = found
+            }
+            let ref = try await provider.saveDraft(message, replacing: existing)
+            draftUploaded(message.id, ref: ref, revision: revision, report: &report)
+        } catch {
+            draftUploadFailed(message.id, error: MailProviderError.classify(error), updating: existing != nil,
+                              priorAmbiguity: priorAmbiguity, report: &report)
+        }
+    }
+
+    private func draftUploaded(_ id: OutgoingMessageID, ref: RemoteDraftRef, revision: Int, report: inout OutboxProcessReport) {
+        guard var current = messages[id] else { return }
+        let now = clock.now
+        var sync = current.serverDraft ?? ServerDraftSync(domain: current.from.domain)
+        sync.ref = ref
+        sync.createMayHaveSucceeded = false
+        sync.syncedRevision = max(sync.syncedRevision, revision)
+        sync.remember(ref.version)
+        sync.syncedAt = now
+        sync.attempts = 0
+        sync.lastError = nil
+        let editable = current.status == .draft || current.status == .failed
+        switch current.status {
+        case _ where editable && current.revision > sync.syncedRevision:
+            // Edited while uploading: only that newest revision goes up next.
+            sync.status = .pending
+            sync.nextAttemptAt = now.addingTimeInterval(configuration.draftUploadDelay)
+        case .sent, .discarded:
+            sync.status = .synced
+            sync.nextAttemptAt = now
+        default:
+            sync.status = .synced
+            sync.nextAttemptAt = nil
+        }
+        current.serverDraft = sync
+        report.draftsUploaded += 1
+        store(current)
+    }
+
+    private func draftUploadFailed(
+        _ id: OutgoingMessageID, error: MailProviderError, updating: Bool, priorAmbiguity: Bool,
+        report: inout OutboxProcessReport
+    ) {
+        guard var current = messages[id] else { return }
+        let now = clock.now
+        var sync = current.serverDraft ?? ServerDraftSync(domain: current.from.domain)
+        sync.lastError = error.description
+        sync.status = .pending
+        // A failure that definitely didn't create anything restores the earlier ambiguity.
+        let definite = updating ? sync.createMayHaveSucceeded : priorAmbiguity
+        switch error {
+        case .notFound where updating:
+            // Deleted on the server (another device discarded or sent it) while we still have
+            // edits: create it again rather than lose them.
+            sync.ref = nil
+            sync.createMayHaveSucceeded = false
+            sync.nextAttemptAt = now
+        case .offline:
+            sync.createMayHaveSucceeded = definite
+            sync.nextAttemptAt = now.addingTimeInterval(configuration.offlineRetryDelay)
+            report.encounteredOffline = true
+        case .authenticationRequired:
+            sync.createMayHaveSucceeded = definite
+            sync.nextAttemptAt = now.addingTimeInterval(configuration.authRetryDelay)
+            if suspendedAccounts.insert(current.accountID).inserted {
+                events.yield(.authenticationRequired(current.accountID))
+            }
+            report.authenticationRequired.insert(current.accountID)
+        case .timedOut, .transient:
+            // Leave `createMayHaveSucceeded` set: the next attempt looks the draft up first.
+            sync.attempts += 1
+            let policy = configuration.draftRetryPolicy
+            if sync.attempts >= policy.maxAttempts {
+                sync.status = .failed
+                sync.nextAttemptAt = nil
+            } else {
+                var delay = policy.delay(afterAttempt: sync.attempts, unitRandom: random.next())
+                if case .transient(_, let retryAfter?) = error { delay = max(delay, retryAfter) }
+                sync.nextAttemptAt = now.addingTimeInterval(delay)
+            }
+        case .notFound, .conflict, .permanent:
+            sync.createMayHaveSucceeded = definite
+            sync.status = .failed
+            sync.nextAttemptAt = nil
+        }
+        if current.status == .sent || current.status == .discarded {
+            // No longer needs uploading; let cleanup run.
+            sync.nextAttemptAt = sync.nextAttemptAt ?? now
+        }
+        current.serverDraft = sync
+        store(current)
+    }
+
+    /// Deletes the server copy of a sent or discarded draft, then finishes the tombstone.
+    private func deleteServerDraft(_ message: OutgoingMessage, report: inout OutboxProcessReport) async {
+        let id = message.id
+        let sync = message.serverDraft ?? ServerDraftSync(domain: message.from.domain)
+        guard sync.mayExistOnServer else {
+            finishServerDelete(id, deleted: false, report: &report)
+            return
+        }
+        do {
+            var ref = sync.ref
+            if ref == nil {
+                ref = try await provider.findDraft(messageIDHeader: message.draftMessageIDHeader, account: message.accountID)
+            }
+            guard let ref else {
+                // Not found yet isn't proof (search indexing is eventual): look again a few times.
+                retryServerDelete(id, error: .transient("draft not found yet"), maxAttempts: 3)
+                return
+            }
+            do { try await provider.deleteDraft(ref.draftID, account: message.accountID) }
+            catch let error as MailProviderError where error == .notFound {}
+            finishServerDelete(id, deleted: true, report: &report)
+        } catch {
+            let classified = MailProviderError.classify(error)
+            if classified == .offline { report.encounteredOffline = true }
+            if classified == .notFound {
+                finishServerDelete(id, deleted: false, report: &report)
+            } else {
+                retryServerDelete(id, error: classified, maxAttempts: configuration.draftRetryPolicy.maxAttempts)
+            }
+        }
+    }
+
+    private func finishServerDelete(_ id: OutgoingMessageID, deleted: Bool, report: inout OutboxProcessReport) {
+        guard var current = messages[id] else { return }
+        if deleted { report.draftsDeleted += 1 }
+        if current.status == .discarded {
+            do { try persistence.deleteOutgoingMessage(id) } catch {
+                events.yield(.persistenceError("outbox: \(error)"))
+                return
+            }
+            messages[id] = nil
+            return
+        }
+        if current.status == .draft || current.status == .failed {
+            // Restored after a discard while the delete was in flight: upload it again.
+            detach(&current)
+        } else {
+            current.serverDraft?.ref = nil
+            current.serverDraft?.createMayHaveSucceeded = false
+            current.serverDraft?.nextAttemptAt = nil
+            current.serverDraft?.status = .synced
+        }
+        store(current)
+    }
+
+    /// Undo a discard. Returns `nil` if the tombstone is already gone (the caller creates the
+    /// draft again under the same id).
+    @discardableResult
+    public func restoreDiscardedDraft(_ id: OutgoingMessageID) throws -> OutgoingMessage? {
+        guard var message = messages[id] else { return nil }
+        guard message.status == .discarded else { return message }
+        message.status = .draft
+        message.updatedAt = clock.now
+        if message.serverDraft?.ref == nil { detach(&message) }
+        try persistence.saveOutgoingMessage(message)
+        messages[id] = message
+        events.yield(.outgoingChanged(message))
+        signalWork()
+        return message
+    }
+
+    private func retryServerDelete(_ id: OutgoingMessageID, error: MailProviderError, maxAttempts: Int) {
+        guard var current = messages[id], var sync = current.serverDraft else { return }
+        let now = clock.now
+        sync.lastError = error.description
+        switch error {
+        case .offline:
+            sync.nextAttemptAt = now.addingTimeInterval(configuration.offlineRetryDelay)
+        case .authenticationRequired:
+            sync.nextAttemptAt = now.addingTimeInterval(configuration.authRetryDelay)
+            if suspendedAccounts.insert(current.accountID).inserted {
+                events.yield(.authenticationRequired(current.accountID))
+            }
+        default:
+            sync.attempts += 1
+            if sync.attempts >= maxAttempts || { if case .permanent = error { true } else { false } }() {
+                // Give up on the server copy; it may linger in the provider's Drafts folder.
+                sync.ref = nil
+                sync.createMayHaveSucceeded = false
+                sync.nextAttemptAt = now
+            } else {
+                sync.nextAttemptAt = now.addingTimeInterval(
+                    configuration.draftRetryPolicy.delay(afterAttempt: sync.attempts, unitRandom: random.next()))
+            }
+        }
+        current.serverDraft = sync
+        store(current)
+    }
+
+    private func persistDraftState(_ message: OutgoingMessage) -> Bool {
+        do {
+            try persistence.saveOutgoingMessage(message)
+            messages[message.id] = message
+            events.yield(.outgoingChanged(message))
+            return true
+        } catch {
+            events.yield(.persistenceError("outbox draft write-ahead: \(error)"))
+            return false
+        }
+    }
+
+    /// Retry a draft whose server copy failed (e.g. after the user taps "Retry").
+    public func retryDraftSync(_ id: OutgoingMessageID) throws {
+        guard var message = messages[id] else { throw OutboxError.messageNotFound(id) }
+        guard var sync = message.serverDraft, sync.status == .failed else { return }
+        sync.status = .pending
+        sync.attempts = 0
+        sync.nextAttemptAt = clock.now
+        message.serverDraft = sync
+        try persistence.saveOutgoingMessage(message)
+        messages[id] = message
+        events.yield(.outgoingChanged(message))
+        signalWork()
+    }
+
+    // MARK: - Drafts edited elsewhere
+
+    /// What `reconcileServerDrafts` found. The caller fetches content where needed
+    /// (`adoptRemoteDraft`, `forkConflictedDraft`); removals and detaches are already applied.
+    public struct DraftReconciliation: Sendable, Hashable {
+        /// Changed on the server and untouched here: adopt the server version.
+        public var changedRemotely: [OutgoingMessageID] = []
+        /// Changed on the server while edited (or open) here: keep both (`forkConflictedDraft`).
+        public var conflicts: [OutgoingMessageID] = []
+        /// Gone from the server and untouched here (sent or discarded elsewhere): removed locally.
+        public var removed: [OutgoingMessageID] = []
+        /// Gone from the server while edited (or open) here: detached, and re-created on the next upload.
+        public var detached: [OutgoingMessageID] = []
+        /// Server drafts this Mac doesn't track (created elsewhere).
+        public var untracked: [RemoteDraftRef] = []
+
+        public init() {}
+        public var isEmpty: Bool {
+            changedRemotely.isEmpty && conflicts.isEmpty && removed.isEmpty && detached.isEmpty && untracked.isEmpty
+        }
+    }
+
+    /// Compares a full server listing with the local drafts of `account`.
+    ///
+    /// Last-writer rules (nothing is ever dropped silently):
+    /// - server changed, local clean and not open → the server version wins (adopt it);
+    /// - server changed, local edited or open → both are kept: the server version becomes a
+    ///   separate local draft linked to the server draft, and the local version is detached
+    ///   and uploaded as a new server draft;
+    /// - server deleted, local clean and not open → deleted locally (it was sent or discarded elsewhere);
+    /// - server deleted, local edited or open → the local version is re-created on the server.
+    ///
+    /// `listedAt` is when the listing was requested; drafts this Mac uploaded after that are
+    /// left alone, as are versions this Mac produced itself and drafts with an upload in flight.
+    public func reconcileServerDrafts(
+        account: AccountID, remote: [RemoteDraftRef], listedAt: Date, open: Set<OutgoingMessageID> = []
+    ) -> DraftReconciliation {
+        var result = DraftReconciliation()
+        let byDraftID = Dictionary(remote.map { ($0.draftID, $0) }, uniquingKeysWith: { a, _ in a })
+        var tracked = Set<String>()
+        for message in messages.values.sorted(by: { $0.createdAt < $1.createdAt }) where message.accountID == account {
+            guard let sync = message.serverDraft, let ref = sync.ref else { continue }
+            tracked.insert(ref.draftID)
+            guard message.status == .draft || message.status == .failed, sync.status != .syncing,
+                  (sync.syncedAt ?? .distantPast) < listedAt else { continue }
+            let busy = message.hasUnsyncedEdits || open.contains(message.id)
+            if let server = byDraftID[ref.draftID] {
+                guard !sync.knownVersions.contains(server.version) else { continue }
+                if busy { result.conflicts.append(message.id) } else { result.changedRemotely.append(message.id) }
+            } else if busy {
+                var detached = message
+                detach(&detached)
+                store(detached)
+                result.detached.append(message.id)
+            } else {
+                do { try persistence.deleteOutgoingMessage(message.id) } catch {
+                    events.yield(.persistenceError("outbox: \(error)"))
+                    continue
+                }
+                messages[message.id] = nil
+                events.yield(.outgoingDiscarded(message.id))
+                result.removed.append(message.id)
+            }
+        }
+        result.untracked = remote.filter { !tracked.contains($0.draftID) }
+        if !result.detached.isEmpty { signalWork() }
+        return result
+    }
+
+    /// Unlinks a draft from its server copy so the next upload creates a new one.
+    private func detach(_ message: inout OutgoingMessage) {
+        var sync = ServerDraftSync(domain: message.from.domain, nextAttemptAt: clock.now)
+        sync.status = .pending
+        message.serverDraft = sync
+    }
+
+    /// Replaces a clean local draft with the server's version (`into`), or starts tracking a
+    /// server draft created elsewhere (`into: nil`; returns the existing record if it's
+    /// already tracked). `attachments` are the server attachments, already staged on disk.
+    @discardableResult
+    public func adoptRemoteDraft(
+        _ remote: RemoteDraft, into id: OutgoingMessageID? = nil, account: AccountID, from fallback: EmailAddress,
+        attachments: [OutgoingAttachment] = []
+    ) throws -> OutgoingMessage {
+        guard isStarted else { throw OutboxError.notStarted }
+        let now = clock.now
+        var message: OutgoingMessage
+        if let id {
+            guard let existing = messages[id] else { throw OutboxError.messageNotFound(id) }
+            guard existing.status == .draft || existing.status == .failed else {
+                throw OutboxError.notEditable(id, existing.status)
+            }
+            message = existing
+            message.revision += 1
+        } else {
+            if let tracked = messages.values.first(where: {
+                $0.accountID == account && $0.serverDraft?.ref?.draftID == remote.ref.draftID && $0.status != .discarded
+            }) {
+                return tracked
+            }
+            message = OutgoingMessage(accountID: account, from: remote.message.from ?? fallback, createdAt: now)
+        }
+        let content = remote.message
+        message.from = content.from ?? message.from
+        message.to = content.to
+        message.cc = content.cc
+        message.bcc = content.bcc
+        message.subject = content.subject
+        message.body = MessageBody(plainText: content.bodyText ?? content.snippet, html: content.bodyHTML)
+        message.attachments = attachments
+        message.inReplyTo = content.inReplyTo
+        message.references = content.references
+        let isReply = content.inReplyTo != nil
+        message.conversationID = isReply ? remote.ref.conversationID ?? ConversationID(content.providerThreadId) : nil
+        if message.context == nil {
+            message.context = DraftContext(kind: isReply ? .reply : .new, source: message.conversationID)
+        }
+        message.status = .draft
+        message.updatedAt = now
+        var sync = ServerDraftSync(ref: remote.ref, header: remote.ref.messageIDHeader, domain: message.from.domain,
+                                   syncedRevision: message.revision, status: .synced)
+        sync.remember(remote.ref.version)
+        sync.syncedAt = now
+        message.serverDraft = sync
+        try persistence.saveOutgoingMessage(message)
+        messages[message.id] = message
+        events.yield(.outgoingChanged(message))
+        return message
+    }
+
+    /// Keeps both versions of a draft edited here and elsewhere: the server version becomes
+    /// a separate local draft linked to the server draft; the local version is detached and
+    /// uploaded as a new server draft. Returns `(local, serverCopy)`.
+    @discardableResult
+    public func forkConflictedDraft(
+        _ id: OutgoingMessageID, remote: RemoteDraft, from fallback: EmailAddress, attachments: [OutgoingAttachment] = []
+    ) throws -> (local: OutgoingMessage, serverCopy: OutgoingMessage) {
+        guard var local = messages[id] else { throw OutboxError.messageNotFound(id) }
+        guard local.status == .draft || local.status == .failed else { throw OutboxError.notEditable(id, local.status) }
+        detach(&local)
+        local.updatedAt = clock.now
+        try persistence.saveOutgoingMessage(local)
+        messages[id] = local
+        events.yield(.outgoingChanged(local))
+        let copy = try adoptRemoteDraft(remote, into: nil, account: local.accountID, from: fallback, attachments: attachments)
+        signalWork()
+        return (local, copy)
+    }
+
+    /// The local draft tracking a server draft (by draft id or current message id).
+    public func trackedDraft(account: AccountID, serverDraftID: String? = nil, serverMessageID: String? = nil) -> OutgoingMessage? {
+        messages.values.first { message in
+            guard message.accountID == account, let ref = message.serverDraft?.ref else { return false }
+            return ref.draftID == serverDraftID || ref.messageID == serverMessageID
+        }
     }
 
     // MARK: - Queries

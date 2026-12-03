@@ -17,7 +17,10 @@ public enum LiveLaunch {
                 let env = try MailEnvironment(directory: directory, auth: auth,
                                               credentials: KeychainCredentialStore(service: "studio.central.mac.oauth"),
                                               lifecycle: lifecycle)
-                await env.start()
+                // Hand the environment to readers as soon as the store is open. `start()` runs
+                // the launch catch-up sync over the network; awaiting it here made the first
+                // list wait on Gmail/Graph (1–25 s on a real account) instead of the cache.
+                Task.detached(priority: .userInitiated) { await env.start() }
                 return .success(env)
             } catch {
                 return .failure(error)
@@ -48,6 +51,17 @@ final class DeferredMailboxDataSource: MailboxDataSource {
     }
     func search(_ query: SearchQuery, in scope: MailboxScope?) async -> [ConversationSummary] {
         await live?.search(query, in: scope) ?? []
+    }
+    func searchUpdates(_ query: SearchQuery, in scope: MailboxScope?) -> AsyncStream<[ConversationSummary]> {
+        let environment = environment
+        return AsyncStream { continuation in
+            let task = Task {
+                guard let live = try? await environment.value.get().data else { continuation.finish(); return }
+                for await results in live.searchUpdates(query, in: scope) { continuation.yield(results) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
     func enqueue(_ operation: MailOperation) async { await live?.enqueue(operation) }
     func retry(_ operation: UIOperationID) async { await live?.retry(operation) }
