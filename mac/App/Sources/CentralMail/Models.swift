@@ -272,6 +272,8 @@ public struct ComposeDraft: Identifiable, Hashable, Sendable {
     public let id: DraftID
     public var mode: ComposeMode
     public var fromAccountID: AccountID
+    /// The send-as address (a Gmail alias). `nil` sends from the account's primary address.
+    public var fromAddress: String?
     public var to: [String]
     public var cc: [String]
     public var bcc: [String]
@@ -280,10 +282,12 @@ public struct ComposeDraft: Identifiable, Hashable, Sendable {
     public var attachments: [ComposeAttachment]
 
     public init(id: DraftID = DraftID(), mode: ComposeMode, fromAccountID: AccountID, to: [String] = [], cc: [String] = [],
-                bcc: [String] = [], subject: String = "", body: String = "", attachments: [ComposeAttachment] = []) {
+                bcc: [String] = [], subject: String = "", body: String = "", attachments: [ComposeAttachment] = [],
+                fromAddress: String? = nil) {
         self.id = id
         self.mode = mode
         self.fromAccountID = fromAccountID
+        self.fromAddress = fromAddress
         self.to = to
         self.cc = cc
         self.bcc = bcc

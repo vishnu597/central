@@ -38,6 +38,8 @@ public struct GmailClient: GmailAPI {
 
     public func profile() async throws -> GmailProfile { try await request(["profile"]) }
     public func labels() async throws -> [GmailLabel] { try await (request(["labels"]) as LabelsResponse).labels ?? [] }
+    /// `users.settings.sendAs.list`: the primary address and every send-as alias, with signatures.
+    public func sendAs() async throws -> [GmailSendAs] { try await (request(["settings", "sendAs"]) as SendAsResponse).sendAs ?? [] }
 
     public func listMessages(query: String? = nil, labelIDs: [String] = [], pageToken: String? = nil, pageSize: Int = 50, includeSpamTrash: Bool = false) async throws -> GmailPage<GmailMessage> {
         let page: MessagesResponse = try await request(["messages"], query: listQuery(query, labelIDs, pageToken, pageSize, includeSpamTrash))
@@ -200,6 +202,7 @@ public struct GmailClient: GmailAPI {
 }
 
 private struct LabelsResponse: Decodable, Sendable { let labels: [GmailLabel]? }
+private struct SendAsResponse: Decodable, Sendable { let sendAs: [GmailSendAs]? }
 private struct MessagesResponse: Decodable, Sendable { let messages: [GmailMessage]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
 private struct ThreadsResponse: Decodable, Sendable { let threads: [GmailThread]?; let nextPageToken: String?; let resultSizeEstimate: Int? }
 private struct DraftsResponse: Decodable, Sendable { let drafts: [GmailDraft]?; let nextPageToken: String?; let resultSizeEstimate: Int? }

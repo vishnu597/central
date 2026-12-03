@@ -16,7 +16,11 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     let host = UUID().uuidString.lowercased() + ".test"
-    let email: String
+    var email: String { lock.withLock { address } }
+    private var address: String
+    private var sendAsEntries: [[String: Any]] = []
+    private var sentRaw: [String] = []
+    private var rejectsTokens = false
     private let lock = NSLock()
     private var messages: [String: Message] = [:]
     private var historyID = 100
@@ -24,11 +28,10 @@ final class FakeGmail: @unchecked Sendable {
     /// draft id → (current message id, thread id, decoded raw MIME).
     private var drafts: [String: (messageID: String, threadID: String, raw: String)] = [:]
     private var draftCounter = 0
-    private var sent: [String] = []
     private(set) var draftRequests: [String] = []
 
     init(email: String = "me@example.com") {
-        self.email = email
+        self.address = email
         FakeGmailProtocol.register(self)
     }
 
@@ -39,6 +42,14 @@ final class FakeGmail: @unchecked Sendable {
     }
 
     var baseURL: URL { URL(string: "https://\(host)/gmail/v1/users/me")! }
+
+    /// The account signed in to this server (a reconnect as someone else changes it).
+    func setEmail(_ email: String) { lock.withLock { address = email } }
+    func setSendAs(_ entries: [[String: Any]]) { lock.withLock { sendAsEntries = entries } }
+    /// Every request answers 401, as after the user revokes Central's access.
+    func setRejectsTokens(_ value: Bool) { lock.withLock { rejectsTokens = value } }
+    /// Raw RFC 5322 messages received by `messages/send`, decoded.
+    var sent: [String] { lock.withLock { sentRaw } }
 
     func add(_ message: Message) { lock.withLock { messages[message.id] = message; historyID += 1 } }
 
@@ -54,7 +65,7 @@ final class FakeGmail: @unchecked Sendable {
     var draftIDs: [String] { lock.withLock { drafts.keys.sorted() } }
     func draftRaw(_ id: String) -> String? { lock.withLock { drafts[id]?.raw } }
     /// Decoded raw MIME of every `messages.send`.
-    var sentMessages: [String] { lock.withLock { sent } }
+    var sentMessages: [String] { lock.withLock { sentRaw } }
 
     func labels(ofThread thread: String) -> Set<String> {
         lock.withLock { messages.values.filter { $0.threadID == thread }.reduce(into: Set()) { $0.formUnion($1.labels) } }
@@ -70,9 +81,20 @@ final class FakeGmail: @unchecked Sendable {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let parts = path.split(separator: "/").map(String.init)
         return lock.withLock { () -> (Int, Data) in
+            if rejectsTokens { return (401, Data(#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.utf8)) }
             switch (request.httpMethod ?? "GET", parts.first, parts.count) {
+            case ("GET", "settings", 2) where parts[1] == "sendAs":
+                let primary: [String: Any] = ["sendAsEmail": address, "displayName": "Me", "isPrimary": true, "isDefault": sendAsEntries.isEmpty]
+                return json(["sendAs": [primary] + sendAsEntries])
+            case ("POST", "messages", 2) where parts[1] == "send":
+                let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+                var raw = (object["raw"] as? String ?? "").replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                raw += String(repeating: "=", count: (4 - raw.count % 4) % 4)
+                sentRaw.append(Data(base64Encoded: raw).map { String(decoding: $0, as: UTF8.self) } ?? "")
+                historyID += 1
+                return json(["id": "sent-\(sentRaw.count)", "threadId": object["threadId"] as? String ?? "sent-\(sentRaw.count)", "labelIds": ["SENT"]])
             case ("GET", "profile", 1):
-                return json(["emailAddress": email, "messagesTotal": messages.count, "threadsTotal": messages.count,
+                return json(["emailAddress": address, "messagesTotal": messages.count, "threadsTotal": messages.count,
                              "historyId": String(historyID)])
             case ("GET", "labels", 1):
                 return json(["labels": ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "STARRED", "UNREAD", "IMPORTANT"]
@@ -109,10 +131,6 @@ final class FakeGmail: @unchecked Sendable {
                 guard let draft = drafts.removeValue(forKey: parts[1]) else { return (404, Data("{}".utf8)) }
                 messages[draft.messageID] = nil
                 return (204, Data())
-            case ("POST", "messages", 2) where parts[1] == "send":
-                let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-                sent.append(Self.decode(object["raw"] as? String ?? ""))
-                return json(["id": "sent-\(sent.count)", "threadId": object["threadId"] as? String ?? "st-\(sent.count)", "labelIds": ["SENT"]])
             case ("GET", "history", 1):
                 return json(["historyId": String(historyID)])
             case ("POST", "threads", 3) where parts[2] == "modify":

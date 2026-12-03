@@ -46,6 +46,12 @@ final class AppModel {
     var accounts: [Account] = []
     var mailboxes: [Mailbox] = []
     var syncProgress: [AccountID: SyncProgress] = [:]
+    /// Every address each account can send as, primary first, with signatures.
+    var identities: [SendIdentity] = []
+    /// Accounts whose credentials expired or were revoked; their changes wait for a reconnect.
+    var needsReconnect: Set<AccountID> = []
+    /// Accounts with a browser sign-in in progress.
+    var reconnecting: Set<AccountID> = []
     /// Semantic search indexing (background, non-blocking). nil until the index reports.
     var searchIndexProgress: SearchIndexProgress?
     var isOnline = true
@@ -151,8 +157,10 @@ final class AppModel {
         Task {
             async let a = data.accounts()
             async let m = data.mailboxes()
+            async let i = data.sendIdentities()
             accounts = await a
             mailboxes = await m
+            identities = await i
             // Live data with nothing connected yet: sign-in is the only useful first screen.
             if connector != nil && accounts.isEmpty { onboardingVisible = true }
             await reloadList(resetCursor: true)
@@ -812,7 +820,15 @@ final class AppModel {
             case .new: break
             }
         }
-        composer = ComposerModel(draft: draft, data: data)
+        // From: the alias the conversation was addressed to, else the account's default.
+        var identity = defaultIdentity(for: draft.fromAccountID)
+        if let d = readerDetail, mode != .new {
+            let addressed = Set(d.messages.flatMap { $0.to + $0.cc }.map { $0.email.lowercased() })
+            if let alias = identities(for: draft.fromAccountID).first(where: { addressed.contains($0.address.lowercased()) }) { identity = alias }
+        }
+        draft.fromAddress = identity.flatMap { $0.isPrimary ? nil : $0.address }
+        draft.body = ComposeSignature.insert(identity?.signature ?? "", into: draft.body)
+        composer = ComposerModel(draft: draft, data: data, identity: identity)
         paletteVisible = false
     }
 
@@ -839,14 +855,14 @@ final class AppModel {
     }
 
     private func restoreDraft(_ draft: ComposeDraft) {
-        composer = ComposerModel(draft: draft, data: data)
+        composer = ComposerModel(draft: draft, data: data, identity: identity(of: draft))
         composer?.flushSave() // the discard deleted it; save it again
         dismissToast(key: "draft")
     }
 
     func send(_ composer: ComposerModel) {
         let draft = composer.draft
-        guard !draft.to.isEmpty || !draft.cc.isEmpty else {
+        guard !draft.to.isEmpty || !draft.cc.isEmpty || !draft.bcc.isEmpty else {
             composer.problem = "Add at least one recipient."
             return
         }
@@ -870,7 +886,14 @@ final class AppModel {
         guard let task = scheduledSends.removeValue(forKey: id), let item = outbox.removeValue(forKey: id) else { return }
         task.cancel()
         dismissToast(key: "send-\(id.raw)")
-        composer = ComposerModel(draft: item.draft, data: data)
+        composer = ComposerModel(draft: item.draft, data: data, identity: identity(of: item.draft))
+    }
+
+    /// The identity a draft is sending from.
+    func identity(of draft: ComposeDraft) -> SendIdentity? {
+        let own = identities(for: draft.fromAccountID)
+        guard let address = draft.fromAddress else { return own.first(where: \.isPrimary) ?? own.first }
+        return own.first { $0.matches(address) }
     }
 
     var pendingUndoSend: DraftID? { scheduledSends.keys.first }
@@ -886,6 +909,95 @@ final class AppModel {
         accounts = await data.accounts()
         mailboxes = await data.mailboxes()
         await reloadList(resetCursor: cursorID == nil)
+    }
+
+    func reloadAccounts() async {
+        async let a = data.accounts()
+        async let m = data.mailboxes()
+        async let i = data.sendIdentities()
+        let fresh = await a
+        accounts = fresh
+        mailboxes = await m
+        identities = await i
+        let ids = Set(fresh.map(\.id))
+        needsReconnect.formIntersection(ids)
+        collapsedAccounts.formIntersection(ids)
+        moreExpanded.formIntersection(ids)
+        // The list was showing a mailbox of an account that's gone.
+        if case .mailbox(let account, _) = scope, !ids.contains(account) { go(to: .unified(.inbox)) }
+        if case .mailbox(let account, _) = sidebarCursor, !ids.contains(account) { sidebarCursor = .unified(.inbox) }
+    }
+
+    /// Signs the account in again in the browser and resumes its sync and queued changes.
+    func reconnect(_ id: AccountID) {
+        guard let connector, let account = account(id), !reconnecting.contains(id) else { return }
+        reconnecting.insert(id)
+        dismissToast(key: "auth-\(id)")
+        Task {
+            defer { reconnecting.remove(id) }
+            do {
+                _ = try await connector.reconnect(account)
+                needsReconnect.remove(id)
+                showToast(key: "auth-\(id)", message: "Reconnected \(account.emailAddress)", detail: "Syncing and sending waiting changes.",
+                          tone: .success, lifetime: 3)
+                await reloadAccounts()
+            } catch {
+                if Self.isCancellation(error) { return }
+                showToast(key: "auth-\(id)", message: "Couldn't reconnect \(account.emailAddress)", detail: error.localizedDescription,
+                          tone: .failure, action: ToastAction("Try again") { self.reconnect(id) }, lifetime: 10)
+            }
+        }
+    }
+
+    /// Removes the account and all of its local data. The caller has already confirmed.
+    func removeAccount(_ id: AccountID) {
+        guard let account = account(id) else { return }
+        if let composer, composer.draft.fromAccountID == id { withMotion(.present) { self.composer = nil } }
+        accounts.removeAll { $0.id == id }
+        mailboxes.removeAll { $0.accountID == id }
+        identities.removeAll { $0.accountID == id }
+        conversations.removeAll { $0.accountID == id }
+        searchResults?.removeAll { $0.accountID == id }
+        syncProgress[id] = nil
+        needsReconnect.remove(id)
+        if case .mailbox(let a, _) = scope, a == id { go(to: .unified(.inbox)) }
+        if let cursorID, cursorID.account == id { setCursor(visibleConversations.first?.id) }
+        Task {
+            do {
+                if let connector { try await connector.remove(id) } else { await mock?.removeAccount(id) }
+                showToast(key: "account-\(id)", message: "Removed \(account.emailAddress)",
+                          detail: "Its mail and settings were deleted from this Mac.", tone: .success, lifetime: 3)
+            } catch {
+                showToast(key: "account-\(id)", message: "Couldn't finish removing \(account.emailAddress)",
+                          detail: error.localizedDescription, tone: .failure, lifetime: 8)
+            }
+            await reloadAccounts()
+            await reloadList(resetCursor: true)
+        }
+    }
+
+    func setSignature(_ signature: String?, for identity: SendIdentity) {
+        if let i = identities.firstIndex(where: { $0.id == identity.id }) { identities[i].customSignature = signature }
+        Task { await data.setSignature(signature, account: identity.accountID, address: identity.address) }
+    }
+
+    func identities(for account: AccountID) -> [SendIdentity] {
+        let own = identities.filter { $0.accountID == account }
+        if !own.isEmpty { return own }
+        guard let a = self.account(account) else { return [] }
+        return [SendIdentity(accountID: a.id, address: a.emailAddress, displayName: a.displayName, isPrimary: true, isDefault: true)]
+    }
+
+    /// The From for a new message on this account: Gmail's default send-as, else the primary.
+    func defaultIdentity(for account: AccountID) -> SendIdentity? {
+        let own = identities(for: account)
+        return own.first(where: \.isDefault) ?? own.first(where: \.isPrimary) ?? own.first
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && ns.code == 1
     }
 
     func finishOnboarding() {
@@ -980,9 +1092,14 @@ final class AppModel {
             Task { await reloadList() }
             scheduleMailboxRefresh()
         case .authenticationRequired(let id):
+            // Every failed sync or send reports this; tell the user once, keep the sidebar badge.
+            guard needsReconnect.insert(id).inserted else { return }
             let name = account(id)?.emailAddress ?? "an account"
             showToast(key: "auth-\(id)", message: "Reconnect \(name)", detail: "Changes are saved and will sync after you sign in again.",
-                      tone: .failure, lifetime: 10)
+                      tone: .failure, action: connector == nil ? nil : ToastAction("Reconnect") { [weak self] in self?.reconnect(id) },
+                      lifetime: 12)
+        case .accountsChanged:
+            Task { await reloadAccounts() }
         case .draftSync(let id, let state):
             handleDraftSync(id, state)
         case .draftChangedElsewhere(let id, let newer, let keptBoth):
@@ -1007,7 +1124,7 @@ final class AppModel {
                 return
             }
             if let composer, composer.id != draft.id, !composer.draft.isEmpty { composer.finish() }
-            composer = ComposerModel(resuming: draft, data: data)
+            composer = ComposerModel(resuming: draft, data: data, identity: identity(of: draft))
             paletteVisible = false
         }
     }

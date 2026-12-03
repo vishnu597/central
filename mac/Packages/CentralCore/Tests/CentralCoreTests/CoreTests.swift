@@ -72,3 +72,14 @@ private struct DraftlessProvider: MailProvider {
     let data = try JSONEncoder().encode(ref)
     #expect(try JSONDecoder().decode(RemoteDraftRef.self, from: data) == ref)
 }
+
+@Test func sendIdentityPrefersCustomSignature() {
+    var identity = SendIdentity(accountID: "acc", address: "Me@Example.com", providerSignature: "From Gmail")
+    #expect(identity.signature == "From Gmail")
+    #expect(identity.matches("me@example.com"))
+    identity.customSignature = "Edited"
+    #expect(identity.signature == "Edited")
+    identity.customSignature = ""
+    #expect(identity.signature.isEmpty)  // explicitly no signature
+    #expect(identity.id == "acc|me@example.com")
+}

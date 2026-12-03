@@ -18,6 +18,8 @@ public enum MailEvent: Sendable {
     case conversationsChanged
     /// The account's credentials expired or were revoked. Its changes wait until it reconnects.
     case authenticationRequired(AccountID)
+    /// Accounts or their send-as identities changed (alias list refreshed, account removed).
+    case accountsChanged
     /// A saved draft's server copy changed state (saved locally → syncing → synced / failed).
     case draftSync(DraftID, DraftSyncState)
     /// A draft was changed (or deleted, `nil`) on another device. `keptBoth` means it was also
@@ -103,6 +105,13 @@ public protocol MailboxDataSource: AnyObject, Sendable {
 
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error>
 
+    /// Every address each account can send as (primary first), with signatures.
+    func sendIdentities() async -> [SendIdentity]
+    /// Saves the user's signature for one send-as address (`nil` restores the provider's).
+    func setSignature(_ signature: String?, account: AccountID, address: String) async
+    /// People matching what's typed in a recipient field, best first. Reads the local index only.
+    func contactSuggestions(_ text: String, limit: Int) async -> [Person]
+
     /// A single stream of background events. Call once.
     func events() -> AsyncStream<MailEvent>
 }
@@ -121,6 +130,12 @@ extension MailboxDataSource {
     }
 
     public func undo(_ operation: OperationID) async -> Bool { false }
+
+    public func sendIdentities() async -> [SendIdentity] {
+        await accounts().map { SendIdentity(accountID: $0.id, address: $0.emailAddress, displayName: $0.displayName, isPrimary: true) }
+    }
+    public func setSignature(_ signature: String?, account: AccountID, address: String) async {}
+    public func contactSuggestions(_ text: String, limit: Int) async -> [Person] { [] }
     public func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft? { nil }
     public func draftClosed(_ id: DraftID) async {}
 
@@ -146,4 +161,9 @@ public protocol AccountConnecting: AnyObject {
     func configurationHelp(_ provider: ProviderKind) -> String
     /// Runs the browser sign-in, then adds the account and starts syncing it.
     func connect(_ provider: ProviderKind) async throws -> Account
+    /// Signs an existing account in again (expired or revoked credentials) and resumes its sync.
+    /// Fails if the user signs in as a different address.
+    func reconnect(_ account: Account) async throws -> Account
+    /// Removes the account: its local mail, queued changes, outbox, caches and Keychain items.
+    func remove(_ account: AccountID) async throws
 }
