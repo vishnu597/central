@@ -9,6 +9,18 @@ enum MailboxMapping {
     /// Synthetic per-account mailboxes that are store queries rather than provider folders.
     static let allMailID = "ALL"
     static let flaggedID = "FLAGGED"
+    /// Local snooze list (conversations archived on the provider until they come back).
+    static let snoozedID = "SNOOZED"
+
+    /// For the local Snoozed list: `.some(nil)` when unified, `.some(account)` for one account.
+    /// `nil` for every other scope.
+    static func snoozedAccount(_ scope: UIScope) -> AccountID?? {
+        switch scope {
+        case .unified(.snoozed): .some(nil)
+        case .mailbox(let account, snoozedID): .some(account)
+        default: nil
+        }
+    }
 
     // MARK: Scopes
 
@@ -22,7 +34,7 @@ enum MailboxMapping {
         case .archive: .archived(account: nil)
         case .spam: .role(.spam, account: nil)
         case .trash: .role(.trash, account: nil)
-        case .snoozed, .label, .folder: nil // no snooze support in the store yet
+        case .snoozed, .scheduled, .label, .folder: nil // snoozed is its own store query; scheduled lives in the outbox
         }
     }
 
@@ -75,6 +87,7 @@ enum MailboxMapping {
         if account.provider == .gmail && !result.contains(where: { $0.role == .archive }) {
             result.append(Mailbox(id: allMailID, accountID: account.id, name: "All Mail", role: .archive))
         }
+        result.append(Mailbox(id: snoozedID, accountID: account.id, name: "Snoozed", role: .snoozed))
         let order: [MailboxRole] = [.inbox, .starred, .important, .snoozed, .sent, .drafts, .archive, .spam, .trash, .folder, .label]
         return result.sorted { a, b in
             let (ia, ib) = (order.firstIndex(of: a.role) ?? 99, order.firstIndex(of: b.role) ?? 99)
@@ -111,7 +124,7 @@ enum MailboxMapping {
 
     // MARK: Conversations
 
-    static func summary(_ row: Conversation, folders: [Folder], provider: ProviderKind) -> ConversationSummary {
+    static func summary(_ row: Conversation, folders: [Folder], provider: ProviderKind, snoozedUntil: Date? = nil) -> ConversationSummary {
         let key = ConversationKey(account: row.accountId, conversation: ConversationID(row.providerThreadId))
         let labels = folders.filter { $0.kind == .label && $0.role == nil && !$0.isSystem }.map(\.providerId)
         var participants = row.participants.map { Person(name: $0.name ?? "", email: $0.address) }
@@ -123,7 +136,8 @@ enum MailboxMapping {
             id: key, accountID: row.accountId, subject: row.subject.isEmpty ? "(no subject)" : row.subject, snippet: row.snippet,
             participants: participants, date: row.lastMessageDate, messageCount: row.messageCount, isUnread: row.isUnread,
             isStarred: row.isStarred || row.isFlagged, hasAttachments: row.hasAttachments,
-            mailboxIDs: Set(folders.map(\.providerId)), labelIDs: labels, userReplied: row.lastOutboundDate != nil)
+            mailboxIDs: Set(folders.map(\.providerId)), labelIDs: labels, userReplied: row.lastOutboundDate != nil,
+            snoozedUntil: snoozedUntil)
     }
 
     // MARK: Actions
@@ -139,6 +153,9 @@ enum MailboxMapping {
         case .move(let mailbox): .move(.folder(FolderID(mailbox)))
         case .addLabel(let id): .addLabel(LabelID(id))
         case .removeLabel(let id): .removeLabel(LabelID(id))
+        // Snooze is local; the provider sees an archive, and a move back to the inbox on return.
+        case .snooze: .move(.archive)
+        case .unsnooze: .move(.inbox)
         }
     }
 
@@ -146,6 +163,7 @@ enum MailboxMapping {
         switch message.status {
         case .draft: return .queued
         case .queued:
+            if message.isScheduled, let at = message.sendAt, at > now { return .scheduledLater(at: at) }
             if let at = message.sendAt, at > now { return .scheduled(until: at) }
             return isOnline ? .sending : .queued
         case .sending: return .sending

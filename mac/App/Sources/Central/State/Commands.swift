@@ -8,11 +8,14 @@ import SwiftUI
 enum Command: String, CaseIterable, Identifiable, Sendable {
     // Compose
     case compose, reply, replyAll, forward
+    case sendLater, insertSnippet, manageSnippets
     // Triage
     case archive, trash, markSpam, toggleStar, toggleUnread, toggleSelect, selectAll, clearSelection, undo
+    case snooze, unsnooze
     // Navigate
     case next, previous, open, back, search, palette, focusNextPane, focusPreviousPane
     case goInbox, goStarred, goSent, goDrafts, goArchive
+    case goSnoozed, goScheduled
     // Reader
     case loadImages, toggleFocusMode, toggleSidebar, showShortcuts
     // Developer (mock data source)
@@ -34,6 +37,13 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
         case .reply: "Reply"
         case .replyAll: "Reply all"
         case .forward: "Forward"
+        case .sendLater: "Send later…"
+        case .insertSnippet: "Insert snippet…"
+        case .manageSnippets: "Manage snippets…"
+        case .snooze: "Snooze…"
+        case .unsnooze: "Unsnooze"
+        case .goSnoozed: "Go to Snoozed"
+        case .goScheduled: "Go to Scheduled"
         case .archive: "Archive"
         case .trash: "Move to trash"
         case .markSpam: "Report spam"
@@ -74,6 +84,10 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
         case .reply: .reply
         case .replyAll: .replyAll
         case .forward: .forward
+        case .sendLater, .goScheduled: .outbox
+        case .insertSnippet, .manageSnippets: .drafts
+        case .snooze, .goSnoozed: .snoozed
+        case .unsnooze: .inbox
         case .archive: .archive
         case .trash: .trash
         case .markSpam: .spam
@@ -107,10 +121,11 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
 
     var group: Group {
         switch self {
-        case .compose, .reply, .replyAll, .forward: .compose
-        case .archive, .trash, .markSpam, .toggleStar, .toggleUnread, .toggleSelect, .selectAll, .clearSelection, .undo: .triage
+        case .compose, .reply, .replyAll, .forward, .sendLater, .insertSnippet, .manageSnippets: .compose
+        case .archive, .trash, .markSpam, .toggleStar, .toggleUnread, .toggleSelect, .selectAll, .clearSelection, .undo,
+             .snooze, .unsnooze: .triage
         case .next, .previous, .open, .back, .search, .palette, .focusNextPane, .focusPreviousPane,
-             .goInbox, .goStarred, .goSent, .goDrafts, .goArchive: .navigate
+             .goInbox, .goStarred, .goSent, .goDrafts, .goArchive, .goSnoozed, .goScheduled: .navigate
         case .loadImages, .toggleFocusMode, .toggleSidebar, .showShortcuts: .view
         case .devToggleOffline, .devFailNextAction, .devFailNextSend, .devDeliverMail, .devShowOnboarding: .developer
         }

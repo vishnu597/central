@@ -65,10 +65,9 @@ GmailPushHints (actor): one GmailIdleWatcher per Gmail account (IMAP IDLE on INB
    → EXISTS/EXPUNGE/FETCH → debounced 400 ms → coordinator.pushHint → the same sync as above
 ```
 
-- **Delivery latency.** New Gmail mail shows up about 1 s after Gmail reports it over IMAP IDLE (400 ms
-  debounce plus one history pass of 0.4–0.7 s). On a real account Gmail took 9–12 s from receiving a
-  message to sending `EXISTS`, so end to end was 10–13 s (target: 1–5 s). IMAP IDLE reports the change,
-  and the coordinator runs its normal history sync. IMAP never fetches content. Triggers for
+- **Semantic search.** `MailEnvironment` creates a `SemanticIndexer` when a NaturalLanguage model is on the Mac. It indexes at background priority at launch and after every store change, and its progress shows in the sidebar footer and hint bar ("Indexing for search"). `MailboxDataSource.searchUpdates` streams keyword results first, then the same list with meaning-based matches appended; `AppModel` never moves rows already shown. No mail text leaves the machine.
+- **Delivery latency.** New Gmail mail usually shows up within 1–2 s (target: 1–5 s). IMAP IDLE reports
+  the change, and the coordinator runs its normal history sync. IMAP never fetches content. Triggers for
   one account coalesce: a trigger that lands mid-sync queues at most one follow-up pass.
 - **Polling (`PollingPolicy`).** Gmail history and Outlook delta poll every 20 s while the app is active
   (`defaults write studio.central.mac CentralPollingInterval 15`–`30`). Accounts with a live IDLE
@@ -81,7 +80,6 @@ GmailPushHints (actor): one GmailIdleWatcher per Gmail account (IMAP IDLE on INB
   `gmail-idle`). Signing in to that Gmail account again from onboarding grants the scope and starts
   IDLE. `defaults write studio.central.mac CentralDisableIMAPIdle -bool YES` turns IDLE off.
 
-- **Semantic search.** `MailEnvironment` creates a `SemanticIndexer` when a NaturalLanguage model is on the Mac. It indexes at background priority at launch and after every store change, and its progress shows in the sidebar footer and hint bar ("Indexing for search"). `MailboxDataSource.searchUpdates` streams keyword results first, then the same list with meaning-based matches appended; `AppModel` never moves rows already shown. No mail text leaves the machine.
 - **Threading.** `LiveLaunch.make()` returns a data source and a connector right away. It opens the store, the sync database and the engine in a detached task. All store, network and sync work runs on actors or GRDB's pools. Only the browser sign-in sheet runs on the main actor.
 - **Mock.** `MockMailboxDataSource` stays behind the same protocol. The app uses it with `-CentralMockData YES`, and automatically for `-CentralScene`/`-CentralSnapshot`, so demo scenes and window snapshots don't change.
 - **Sign-in.** Onboarding calls `LiveAccountConnector.connect(_:)`. That runs the CentralAuth browser flow under a fresh account ID, then `MailEnvironment.addAccount`. `addAccount` reads the provider profile, stores the account (or re-keys credentials onto an existing account with the same address), registers the provider, and starts the first sync.
@@ -200,6 +198,14 @@ signature (Gmail's by default, editable in Settings) that the composer inserts a
 the From changes. Recipient fields autocomplete from a contact index the store keeps as mail
 arrives (FTS5 prefix lookup, ranked by how often and how recently you exchanged mail).
 
-Known gaps (not implemented in this integration): snooze, Outlook categories, Outlook
+Snooze, Send later and snippets are local to this Mac. Snooze records live in the store
+(`snooze` table, migration `v_snooze`); the provider only sees an archive on snooze and a move back
+to the inbox (marked unread) on return, both through the operation queue. `SnoozeScheduler` arms one
+timer for the soonest snooze and catches up at launch and on wake. Send later is an outbox message
+with `scheduledSendAt`; it uses the same Message-ID idempotency as any send and goes out only while
+Central is running, online and awake (or at the next launch/wake once due). Snippets are stored in
+user defaults and managed in Settings.
+
+Known gaps (not implemented in this integration): Outlook categories, Outlook
 signatures from the server (Graph has no API for them; set one in Settings), and the
 Developer menu, which only affects mock data.

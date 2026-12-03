@@ -62,6 +62,7 @@ enum MockCorpus {
         ]
         result += [
             Mailbox(id: "inbox", accountID: harbor, name: "Inbox", role: .inbox),
+            Mailbox(id: "SNOOZED", accountID: harbor, name: "Snoozed", role: .snoozed),
             Mailbox(id: "drafts", accountID: harbor, name: "Drafts", role: .drafts),
             Mailbox(id: "sentitems", accountID: harbor, name: "Sent Items", role: .sent),
             Mailbox(id: "archive", accountID: harbor, name: "Archive", role: .archive),

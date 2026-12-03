@@ -20,6 +20,7 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     let outboxDirectory: URL
     /// On-device semantic index (nil when no NaturalLanguage model is available).
     let indexer: SemanticIndexer?
+    let clock: any SyncClock
 
     private let stream: AsyncStream<MailEvent>
     private let continuation: AsyncStream<MailEvent>.Continuation
@@ -32,6 +33,8 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         var keys: [ConversationKey]
         var outstanding: Set<CentralSync.OperationID>
         var failed = false
+        /// A snooze: undoing it also forgets the local snooze record.
+        var snoozed = false
     }
     private var tracked: [UIOperationID: Tracked] = [:]
     private var operationOwner: [CentralSync.OperationID: UIOperationID] = [:]
@@ -41,12 +44,14 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     /// Drafts open in a composer: remote edits never replace them silently.
     private var openDrafts: Set<DraftID> = []
     private var changeDebounce: Task<Void, Never>?
+    private var snoozer: SnoozeScheduler?
     private var draftReconcile: Task<Void, Never>?
     private var draftStates: [DraftID: DraftSyncState] = [:]
     let draftReconcileDelay: Duration
 
     public init(store: CentralStore, engine: SyncEngine, router: MailProviderRouter, coordinator: MailSyncCoordinator,
-                outboxDirectory: URL, indexer: SemanticIndexer? = nil, draftReconcileDelay: Duration = .seconds(3)) {
+                outboxDirectory: URL, indexer: SemanticIndexer? = nil,
+                draftReconcileDelay: Duration = .seconds(3), clock: any SyncClock = SystemClock()) {
         self.indexer = indexer
         self.draftReconcileDelay = draftReconcileDelay
         self.store = store
@@ -54,6 +59,7 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         self.router = router
         self.coordinator = coordinator
         self.outboxDirectory = outboxDirectory
+        self.clock = clock
         (stream, continuation) = AsyncStream<MailEvent>.makeStream(bufferingPolicy: .bufferingNewest(512))
     }
 
@@ -74,6 +80,9 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     }
 
     public func conversations(in scope: UIScope, after cursor: ListCursor?, limit: Int) async -> ConversationPage {
+        if let account = MailboxMapping.snoozedAccount(scope) {
+            return await snoozedConversations(account: account, after: cursor, limit: limit)
+        }
         guard let storeScope = await resolve(scope) else { return ConversationPage(items: [], next: nil) }
         let after = cursor.map { ConversationCursor(lastMessageDate: $0.date, conversationId: $0.token) }
         guard let rows = try? await store.conversations(in: storeScope, limit: limit, after: after) else {
@@ -180,11 +189,14 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         let action = MailboxMapping.action(operation.action)
         let keys = operation.conversationIDs
         do {
+            try await recordSnooze(for: operation.action, keys: keys)
             let receipt = try await engine.perform(action, on: keys)
             let ids = Set(receipt.operationIDs.values)
             var still = Set<CentralSync.OperationID>()
             for id in ids where await engine.queue.operation(id)?.isActive == true { still.insert(id) }
-            tracked[operation.id] = Tracked(batch: receipt.batchID, keys: keys, outstanding: still)
+            var isSnooze = false
+            if case .snooze = operation.action { isSnooze = true }
+            tracked[operation.id] = Tracked(batch: receipt.batchID, keys: keys, outstanding: still, snoozed: isSnooze)
             for id in still { operationOwner[id] = operation.id }
             if still.isEmpty {
                 // Coalesced away (e.g. read → unread before sending): nothing left to deliver.
@@ -211,6 +223,10 @@ public actor LiveMailboxDataSource: MailboxDataSource {
 
     public func undo(_ operation: UIOperationID) async -> Bool {
         guard let entry = tracked[operation] ?? completedBatches[operation] else { return false }
+        if entry.snoozed {
+            try? await store.cancelSnooze(entry.keys)
+            await snoozer?.reschedule()
+        }
         for undo in await engine.undoEntries {
             guard case .mailbox(let record) = undo.kind, record.batchID == entry.batch else { continue }
             return (try? await engine.undo(entryID: undo.id)) != nil
@@ -219,6 +235,67 @@ public actor LiveMailboxDataSource: MailboxDataSource {
     }
     /// Batches that already completed stay undoable (the engine enqueues an inverse).
     private var completedBatches: [UIOperationID: Tracked] = [:]
+
+    // MARK: - Snooze
+
+    /// Starts returning snoozed conversations: catches up on any that came due while Central
+    /// was quit, arms a timer for the next one, and catches up again after every wake.
+    public func startScheduling() async {
+        guard snoozer == nil else { return }
+        let scheduler = SnoozeScheduler(store: store, clock: clock) { [weak self] due in await self?.returnFromSnooze(due) }
+        snoozer = scheduler
+        let events = engine.events.stream()
+        Task { [weak scheduler] in
+            for await event in events {
+                guard case .recoveryRequested(let reason) = event, reason == .didWake || reason == .launch else { continue }
+                await scheduler?.catchUp()
+            }
+        }
+        await scheduler.start()
+    }
+
+    /// Returns any snooze that is already due (e.g. after the system clock jumped). The timer and
+    /// wake handling call this on their own.
+    public func catchUpSnoozes() async {
+        await snoozer?.catchUp()
+    }
+
+    /// Local snooze bookkeeping that rides along with the provider-facing action.
+    private func recordSnooze(for action: MailAction, keys: [ConversationKey]) async throws {
+        switch action {
+        case .snooze(let until):
+            try await store.snooze(keys, until: until, at: clock.now)
+        case .unsnooze, .archive, .trash, .markSpam, .move:
+            // Moving a snoozed conversation by hand ends its snooze.
+            try await store.cancelSnooze(keys)
+        case .unarchive, .restore, .setStarred, .setUnread, .addLabel, .removeLabel:
+            return
+        }
+        await snoozer?.reschedule()
+    }
+
+    /// The snooze fired: back to the top of the inbox, unread, on this Mac at once and on the
+    /// provider through the operation queue (Gmail adds INBOX; Outlook moves to Inbox).
+    private func returnFromSnooze(_ due: [Snooze]) async {
+        await ensureStarted()
+        let keys = due.map(\.key)
+        // Each step commits locally first; if one fails the snooze stays returned and the
+        // conversation simply waits for the next sync to show where the provider has it.
+        try? await store.markSnoozesReturned(keys, at: clock.now)
+        _ = try? await engine.perform(.move(.inbox), on: keys, undoable: false)
+        _ = try? await engine.perform(.setRead(false), on: keys, undoable: false)
+        scheduleChanged()
+    }
+
+    private func snoozedConversations(account: AccountID?, after cursor: ListCursor?, limit: Int) async -> ConversationPage {
+        let after = cursor.map { SnoozeCursor(until: $0.date, conversationId: $0.token) }
+        guard let rows = try? await store.snoozedConversations(account: account, limit: limit, after: after) else {
+            return ConversationPage(items: [], next: nil)
+        }
+        let items = await summaries(rows.map(\.conversation))
+        let next = rows.count == limit ? rows.last.flatMap { row in row.conversation.id.map { ListCursor(date: row.until, token: $0) } } : nil
+        return ConversationPage(items: items, next: next)
+    }
 
     // MARK: - Drafts & sending
     //
@@ -266,6 +343,43 @@ public actor LiveMailboxDataSource: MailboxDataSource {
 
     static func outgoingID(_ id: DraftID) -> OutgoingMessageID { OutgoingMessageID(rawValue: id.raw) }
     static func draftID(_ id: OutgoingMessageID) -> DraftID { DraftID(id.rawValue) }
+
+    /// "Send later". Same outbox message (and Message-ID) as `send`, so scheduling twice, or
+    /// sending and scheduling the same draft, can never deliver it twice.
+    public func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws {
+        await ensureStarted()
+        let message = try await upsertOutgoing(draft)
+        switch message.status {
+        case .draft, .failed: try await engine.outbox.schedule(message.id, at: date)
+        case .queued, .sending, .sent, .discarded: break
+        }
+    }
+
+    public func scheduledSends() async -> [OutboxItem] {
+        await ensureStarted()
+        let now = clock.now
+        return await engine.outbox.scheduledMessages().map { message in
+            OutboxItem(draft: drafts[Self.draftID(message.id)] ?? adopt(message), state: MailboxMapping.sendState(message, isOnline: isOnline, now: now))
+        }
+    }
+
+    public func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft? {
+        await ensureStarted()
+        let outgoing = Self.outgoingID(id)  // draft ID == outbox ID
+        guard case .cancelled(let message)? = try? await engine.outbox.cancelSend(outgoing) else { return nil }
+        let draft = adopt(message)
+        continuation.yield(.outbox(OutboxItem(draft: draft, state: .queued)))
+        return draft
+    }
+
+    /// Registers an outbox message this run didn't create (a scheduled send from an earlier
+    /// launch) as a composer draft. Its `DraftID` reuses the outbox UUID, so it's stable.
+    @discardableResult
+    private func adopt(_ message: OutgoingMessage) -> ComposeDraft {
+        let draft = Self.composeDraft(message)
+        drafts[draft.id] = draft
+        return draft
+    }
 
     private func upsertOutgoing(_ draft: ComposeDraft) async throws -> OutgoingMessage {
         drafts[draft.id] = draft
@@ -723,7 +837,8 @@ public actor LiveMailboxDataSource: MailboxDataSource {
             default:
                 break
             }
-            let draft = draft(for: message.id)
+            // Scheduled sends can outlive the launch that created them; adopt those.
+            let draft = drafts[Self.draftID(message.id)] ?? (message.scheduledSendAt != nil ? adopt(message) : draft(for: message.id))
             continuation.yield(.outbox(OutboxItem(draft: draft, state: MailboxMapping.sendState(message, isOnline: isOnline))))
             if message.status == .sent { drafts[draft.id] = nil }
         case .outgoingDiscarded:
@@ -805,8 +920,11 @@ public actor LiveMailboxDataSource: MailboxDataSource {
         let ids = rows.compactMap(\.id)
         let folders = (try? await store.conversationFolders(ids)) ?? [:]
         let providers = Dictionary(((try? await store.accounts()) ?? []).map { ($0.id, $0.provider) }, uniquingKeysWith: { a, _ in a })
-        return rows.map { row in
-            MailboxMapping.summary(row, folders: row.id.flatMap { folders[$0] } ?? [], provider: providers[row.accountId] ?? .gmail)
+        let keys = rows.map { ConversationKey(account: $0.accountId, conversation: ConversationID($0.providerThreadId)) }
+        let snoozes = (try? await store.pendingSnoozes(keys)) ?? [:]
+        return zip(rows, keys).map { row, key in
+            MailboxMapping.summary(row, folders: row.id.flatMap { folders[$0] } ?? [], provider: providers[row.accountId] ?? .gmail,
+                                   snoozedUntil: snoozes[key])
         }
     }
 

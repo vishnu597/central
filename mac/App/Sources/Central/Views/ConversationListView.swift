@@ -106,6 +106,10 @@ struct ConversationListView: View {
             EmptyState(title: "No matches",
                        message: "Nothing in your synced mail matches this search. Remove a filter or try fewer words.",
                        hints: [("Clear search", ["esc"])])
+        } else if model.isSnoozedScope {
+            EmptyState(title: "Nothing snoozed",
+                       message: "Press H on a conversation to set it aside until later. It comes back to the top of your Inbox, unread.",
+                       hints: [("Go to Inbox", ["g", "i"])])
         } else {
             EmptyState(title: "\(model.scopeTitle) is clear",
                        message: "New mail appears here as it arrives.",
@@ -153,10 +157,19 @@ struct ConversationRow: View {
                     if let accountHue {
                         Circle().fill(Palette.hue(accountHue)).frame(width: 5, height: 5)
                     }
-                    Text(Formatting.listDate(c.date))
-                        .font(TypeScale.mono)
-                        .foregroundStyle(c.isUnread ? Palette.ink : Palette.inkTertiary)
-                        .fixedSize()
+                    if let until = c.snoozedUntil {
+                        Icon(.snoozed, size: 10).foregroundStyle(Palette.marigoldInk)
+                        Text(Formatting.listDate(until))
+                            .font(TypeScale.mono)
+                            .foregroundStyle(Palette.marigoldInk)
+                            .fixedSize()
+                            .help("Snoozed until \(Formatting.later(until))")
+                    } else {
+                        Text(Formatting.listDate(c.date))
+                            .font(TypeScale.mono)
+                            .foregroundStyle(c.isUnread ? Palette.ink : Palette.inkTertiary)
+                            .fixedSize()
+                    }
                 }
                 (Text(c.subject).foregroundColor(c.isUnread ? Palette.ink : Palette.inkSecondary)
                     .font(c.isUnread ? TypeScale.calloutStrong : TypeScale.callout)
@@ -220,6 +233,7 @@ struct ConversationRow: View {
         if c.isStarred { parts.append("Starred") }
         if c.hasAttachments { parts.append("Has attachments") }
         parts.append(Formatting.readerDate(c.date))
+        if let until = c.snoozedUntil { parts.append("Snoozed until \(Formatting.later(until))") }
         if let badge {
             switch badge {
             case .pending: parts.append("Syncing")
@@ -239,6 +253,10 @@ private struct RowMenu: View {
     var body: some View {
         let c = model.visibleConversations.first { $0.id == id }
         Button("Archive") { model.perform(.archive, on: [id], label: "Archived") }
+        Button("Snooze…") { model.select(id); model.perform(.snooze) }
+        if c?.snoozedUntil != nil {
+            Button("Unsnooze") { model.perform(.unsnooze, on: [id], label: "Moved back to Inbox") }
+        }
         Button("Move to trash") { model.perform(.trash, on: [id], label: "Moved to trash") }
         Divider()
         Button(c?.isStarred == true ? "Unstar" : "Star") {

@@ -9,6 +9,9 @@ public enum DefaultKeyBindings {
         .init("reply", key: "r", menu: "cmd+r"),
         .init("replyAll", key: "a", menu: "shift+cmd+r"),
         .init("forward", key: "f", menu: "shift+cmd+f"),
+        .init("sendLater", menu: "shift+cmd+return"),
+        .init("insertSnippet", menu: "cmd+j"),
+        .init("manageSnippets"),
         // Message
         .init("archive", key: "e", menu: "ctrl+cmd+a", alternates: ["y"]),
         .init("trash", key: "#", menu: "cmd+delete"),
@@ -19,6 +22,8 @@ public enum DefaultKeyBindings {
         .init("selectAll", key: "* a"),
         .init("clearSelection", scope: .selection, key: "esc", alternates: ["* n"]),
         .init("undo", key: "z"),
+        .init("snooze", key: "h"),
+        .init("unsnooze", key: "H"),
         // Navigate
         .init("next", key: "j", menu: "opt+cmd+down"),
         .init("previous", key: "k", menu: "opt+cmd+up"),
@@ -33,6 +38,8 @@ public enum DefaultKeyBindings {
         .init("goSent", key: "g t", menu: "cmd+3"),
         .init("goDrafts", key: "g d", menu: "cmd+4"),
         .init("goArchive", key: "g a", menu: "cmd+5"),
+        .init("goSnoozed", key: "g h", menu: "cmd+6"),
+        .init("goScheduled", key: "g l", menu: "cmd+7"),
         // View
         .init("loadImages", key: "I", menu: "shift+cmd+i"),
         .init("toggleFocusMode", menu: "opt+cmd+return"),

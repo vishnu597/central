@@ -255,7 +255,13 @@ enum MailWriter {
             let lastSender: EmailAddress? = (latest["fromAddress"] as String?).map { EmailAddress(name: latest["fromName"], address: $0) }
             let latestIsDraft: Bool = latest["isDraft"]
             let lastIsFromMe: Bool = !latestIsDraft && (latest["isFromMe"] as Bool)
-            let lastDate: Double = agg["last"]
+            // A conversation back from snooze sorts at its return time until newer mail arrives.
+            let returnedAt = try Double.fetchOne(db.cachedStatement(sql: """
+                SELECT s.returnedAt FROM conversation c
+                JOIN snooze s ON s.accountId = c.accountId AND s.providerThreadId = c.providerThreadId
+                WHERE c.id = ? AND s.returnedAt IS NOT NULL
+                """), arguments: [id])
+            let lastDate: Double = max(agg["last"], returnedAt ?? -.infinity)
             let unread = Int(agg["unread"] as Double)
 
             try db.cachedStatement(sql: """
