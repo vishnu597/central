@@ -72,6 +72,11 @@ final class DeferredMailboxDataSource: MailboxDataSource {
     }
     func discardDraft(_ id: DraftID) async { await live?.discardDraft(id) }
     func send(_ draft: ComposeDraft) async { await live?.send(draft) }
+    func sendIdentities() async -> [SendIdentity] { await live?.sendIdentities() ?? [] }
+    func setSignature(_ signature: String?, account: AccountID, address: String) async {
+        await live?.setSignature(signature, account: account, address: address)
+    }
+    func contactSuggestions(_ text: String, limit: Int) async -> [Person] { await live?.contactSuggestions(text, limit: limit) ?? [] }
 
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error> {
         let environment = environment
@@ -122,18 +127,38 @@ final class LiveAccountConnector: AccountConnecting {
     func configurationHelp(_ provider: ProviderKind) -> String { AuthConfiguration.help(for: provider) }
 
     func connect(_ provider: ProviderKind) async throws -> Account {
-        let env: MailEnvironment
+        let (env, tokens, session) = try await signInContext(provider)
+        let accountID = AccountID(UUID().uuidString)
+        try await tokens.authenticate(accountID: accountID, authorizer: session)
+        return try await env.addAccount(kind: provider, signedInAs: accountID, tokens: tokens)
+    }
+
+    /// Re-runs the browser sign-in for an existing account (hinting its address), then
+    /// re-keys the fresh credentials onto it and resumes its queued changes and sync.
+    func reconnect(_ account: Account) async throws -> Account {
+        let (env, tokens, session) = try await signInContext(account.provider)
+        let temporary = AccountID(UUID().uuidString)
+        try await tokens.authenticate(accountID: temporary, authorizer: session, loginHint: account.emailAddress)
+        return try await env.reconnectAccount(account.id, signedInAs: temporary, tokens: tokens)
+    }
+
+    func remove(_ account: AccountID) async throws {
+        try await environmentValue().removeAccount(account)
+    }
+
+    private func environmentValue() async throws -> MailEnvironment {
         switch await environment.value {
-        case .success(let value): env = value
+        case .success(let value): value
         case .failure: throw MailDataError.rejected(DeferredMailboxDataSource.unavailable)
         }
+    }
+
+    private func signInContext(_ provider: ProviderKind) async throws -> (MailEnvironment, OAuthClient, WebAuthenticationSession) {
+        let env = try await environmentValue()
         guard let tokens = env.tokenClient(for: provider) else { throw MailDataError.rejected(configurationHelp(provider)) }
         guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible) else {
             throw MailDataError.rejected("Open the Central window, then try signing in again.")
         }
-        let session = WebAuthenticationSession(presentationWindow: window)
-        let accountID = AccountID(UUID().uuidString)
-        try await tokens.authenticate(accountID: accountID, authorizer: session)
-        return try await env.addAccount(kind: provider, signedInAs: accountID, tokens: tokens)
+        return (env, tokens, WebAuthenticationSession(presentationWindow: window))
     }
 }

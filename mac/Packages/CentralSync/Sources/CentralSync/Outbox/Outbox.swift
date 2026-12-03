@@ -72,6 +72,7 @@ public actor Outbox {
     private var isStarted = false
     public private(set) var isPaused = false
     public private(set) var suspendedAccounts: Set<AccountID> = []
+    private var removedAccounts: Set<AccountID> = []
     private var isProcessing = false
     private var workAvailable: (@Sendable () -> Void)?
 
@@ -849,9 +850,31 @@ public actor Outbox {
         allMessages().filter { $0.status == status }
     }
 
+    // MARK: - Account removal
+
+    /// Deletes every outgoing message of `account` (drafts, queued, failed, sent records)
+    /// and returns them so the caller can delete staged attachment files. A send already
+    /// in flight can't be recalled; its result is discarded instead of re-saved.
+    @discardableResult
+    public func removeMessages(for account: AccountID) throws -> [OutgoingMessage] {
+        removedAccounts.insert(account)
+        let removed = messages.values.filter { $0.accountID == account }
+        for message in removed {
+            try persistence.deleteOutgoingMessage(message.id)
+            messages[message.id] = nil
+            events.yield(.outgoingDiscarded(message.id))
+        }
+        suspendedAccounts.remove(account)
+        return removed
+    }
+
+    /// Lets a removed account's address be added again later.
+    public func allowAccount(_ account: AccountID) { removedAccounts.remove(account) }
+
     // MARK: - Internals
 
     private func store(_ message: OutgoingMessage) {
+        guard !removedAccounts.contains(message.accountID) else { return }
         messages[message.id] = message
         do {
             try persistence.saveOutgoingMessage(message)

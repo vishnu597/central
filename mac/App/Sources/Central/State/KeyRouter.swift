@@ -105,6 +105,12 @@ final class KeyRouter {
         }
 
         if let composer = model.composer {
+            if composer.autocomplete.isVisible, flags.isDisjoint(with: [.command, .control, .option]) {
+                if isEscape { composer.autocomplete.clear(); return true }
+                if isUp { composer.autocomplete.move(-1); return true }
+                if isDown { composer.autocomplete.move(1); return true }
+                if isReturn || code == Key.tab { composer.acceptSuggestion(); return true }
+            }
             if isEscape { model.closeComposer(); return true }
             if isReturn && flags.contains(.command) { composer.commitRecipients(); model.send(composer); return true }
             return false

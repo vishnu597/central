@@ -42,10 +42,20 @@ public actor MailSyncCoordinator {
 
     public func register(_ provider: any MailProvider) { providers[provider.accountID] = provider }
 
-    public func remove(account: AccountID) {
+    /// Stops syncing the account and waits for a sync already running to wind down, so
+    /// nothing it fetched lands in the store after the account's data is deleted.
+    public func remove(account: AccountID) async {
         providers[account] = nil
-        active.removeValue(forKey: account)?.cancel()
+        needsReauthentication.remove(account)
+        rerun.remove(account)
+        guard let task = active.removeValue(forKey: account) else { return }
+        task.cancel()
+        await task.value
     }
+
+    /// Accounts whose last sync failed for lack of valid credentials. Polling and recovery
+    /// skip them (each attempt would fail the same way) until `syncNow` runs after a reconnect.
+    public private(set) var needsReauthentication: Set<AccountID> = []
 
     /// Starts periodic catch-up for every registered account (backend-free; push hints
     /// from a relay would call `syncNow` too).
@@ -69,13 +79,14 @@ public actor MailSyncCoordinator {
     }
 
     public func syncAll() {
-        for account in providers.keys { syncNow(account) }
+        for account in providers.keys where !needsReauthentication.contains(account) { syncNow(account) }
     }
 
     /// Runs a sync for the account, or schedules one more pass if one is already running
     /// (overlapping requests coalesce).
     public func syncNow(_ account: AccountID) {
         guard providers[account] != nil else { return }
+        needsReauthentication.remove(account)
         if active[account] != nil { rerun.insert(account); return }
         active[account] = Task { [weak self] in await self?.run(account) }
     }
@@ -93,7 +104,11 @@ public actor MailSyncCoordinator {
                 try await synchronize(provider)
             } catch {
                 let mapped = MailProviderError.classify(error)
-                if mapped == .authenticationRequired { events.yield(.authenticationRequired(account)) }
+                if mapped == .authenticationRequired {
+                    needsReauthentication.insert(account)
+                    events.yield(.authenticationRequired(account))
+                    break
+                }
                 else if !(error is CancellationError) { events.yield(.failed(account, mapped)) }
             }
         } while rerun.contains(account) && !Task.isCancelled
