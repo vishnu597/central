@@ -2,8 +2,9 @@ import CentralDesign
 import SwiftUI
 
 /// Every user-facing action, defined once. Menus, the command palette, the
-/// hint bar, tooltips and the keyboard router all read from this table, so an
-/// action has the same name, icon and shortcut everywhere it appears.
+/// hint bar, tooltips and the keyboard router all read from this table (and
+/// its bindings from `KeyBindingStore`), so an action has the same name, icon
+/// and shortcut everywhere it appears.
 enum Command: String, CaseIterable, Identifiable, Sendable {
     // Compose
     case compose, reply, replyAll, forward
@@ -115,79 +116,11 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The single-key (Superhuman/Gmail style) shortcut, as displayed.
-    var keys: [String] {
-        switch self {
-        case .compose: ["c"]
-        case .reply: ["r"]
-        case .replyAll: ["a"]
-        case .forward: ["f"]
-        case .archive: ["e"]
-        case .trash: ["#"]
-        case .markSpam: ["!"]
-        case .toggleStar: ["s"]
-        case .toggleUnread: ["u"]
-        case .toggleSelect: ["x"]
-        case .selectAll: ["*", "a"]
-        case .clearSelection: ["esc"]
-        case .undo: ["z"]
-        case .next: ["j"]
-        case .previous: ["k"]
-        case .open: ["return"]
-        case .back: ["esc"]
-        case .search: ["/"]
-        case .palette: ["cmd", "k"]
-        case .focusNextPane: ["tab"]
-        case .focusPreviousPane: ["shift", "tab"]
-        case .goInbox: ["g", "i"]
-        case .goStarred: ["g", "s"]
-        case .goSent: ["g", "t"]
-        case .goDrafts: ["g", "d"]
-        case .goArchive: ["g", "a"]
-        case .loadImages: ["shift", "i"]
-        case .toggleFocusMode: ["opt", "cmd", "return"]
-        case .toggleSidebar: ["ctrl", "cmd", "s"]
-        case .showShortcuts: ["?"]
-        case .devToggleOffline, .devFailNextAction, .devFailNextSend, .devDeliverMail, .devShowOnboarding: []
-        }
-    }
-
-    var keyStyle: KeyCombo.Style {
-        switch self {
-        case .selectAll, .goInbox, .goStarred, .goSent, .goDrafts, .goArchive: .sequence
-        default: .chord
-        }
-    }
-
-    /// Conventional Mac menu equivalent. Single-letter shortcuts are handled by
-    /// the key router instead so they never fire while typing.
-    var menuShortcut: KeyboardShortcut? {
-        switch self {
-        case .compose: KeyboardShortcut("n", modifiers: .command)
-        case .reply: KeyboardShortcut("r", modifiers: .command)
-        case .replyAll: KeyboardShortcut("r", modifiers: [.command, .shift])
-        case .forward: KeyboardShortcut("f", modifiers: [.command, .shift])
-        case .archive: KeyboardShortcut("a", modifiers: [.command, .control])
-        case .trash: KeyboardShortcut(.delete, modifiers: .command)
-        case .markSpam: KeyboardShortcut("j", modifiers: [.command, .shift])
-        case .toggleStar: KeyboardShortcut("l", modifiers: [.command, .shift])
-        case .toggleUnread: KeyboardShortcut("u", modifiers: [.command, .shift])
-        case .search: KeyboardShortcut("f", modifiers: [.command, .option])
-        case .palette: KeyboardShortcut("k", modifiers: .command)
-        case .goInbox: KeyboardShortcut("1", modifiers: .command)
-        case .goStarred: KeyboardShortcut("2", modifiers: .command)
-        case .goSent: KeyboardShortcut("3", modifiers: .command)
-        case .goDrafts: KeyboardShortcut("4", modifiers: .command)
-        case .goArchive: KeyboardShortcut("5", modifiers: .command)
-        case .loadImages: KeyboardShortcut("i", modifiers: [.command, .shift])
-        case .toggleFocusMode: KeyboardShortcut(.return, modifiers: [.command, .option])
-        case .toggleSidebar: KeyboardShortcut("s", modifiers: [.command, .control])
-        case .showShortcuts: KeyboardShortcut("/", modifiers: [.command, .shift])
-        case .next: KeyboardShortcut(.downArrow, modifiers: [.command, .option])
-        case .previous: KeyboardShortcut(.upArrow, modifiers: [.command, .option])
-        default: nil
-        }
-    }
+    /// Shortcuts aren't defined here: `DefaultKeyBindings` (CentralMail) has
+    /// the shipped keys under each command's raw value, and the user's
+    /// overrides sit on top in `AppModel.shortcuts`. Read bindings through
+    /// `model.shortcuts` so a rebinding shows up everywhere.
+    var bindingID: String { rawValue }
 
     /// Title that reflects current state (Star ↔ Unstar).
     @MainActor func title(in model: AppModel) -> String {

@@ -43,7 +43,7 @@ struct SidebarView: View {
         HStack(spacing: Space.xxs) {
             Spacer(minLength: Metrics.trafficLightsWidth)
             IconButton(.sidebar, label: "Hide sidebar", shortcut: ["ctrl", "cmd", "s"]) { model.perform(.toggleSidebar) }
-            IconButton(.compose, label: "New message", shortcut: ["c"]) { model.perform(.compose) }
+            IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
         }
         .padding(.horizontal, Space.s)
         .frame(height: Metrics.paneHeaderHeight)
@@ -64,7 +64,7 @@ private struct PaletteLauncher: View {
                     .font(TypeScale.callout)
                     .foregroundStyle(Palette.inkTertiary)
                 Spacer(minLength: 0)
-                KeyCombo(["cmd", "k"])
+                KeyCombo(model.shortcuts.tokens(.palette), style: model.shortcuts.style(.palette))
             }
             .padding(.leading, Space.s)
             .padding(.trailing, 5)
