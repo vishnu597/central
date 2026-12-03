@@ -46,6 +46,18 @@ let package = Package(
             ],
             path: "Sources/Central"
         ),
+        // Performance benchmark: synthetic 100k-message store, p50/p95 vs the brief (scripts/bench.sh).
+        .executableTarget(
+            name: "CentralBench",
+            dependencies: [
+                "CentralMail",
+                "CentralMailLive",
+                .product(name: "CentralStore", package: "CentralStore"),
+                .product(name: "CentralSync", package: "CentralSync"),
+                .product(name: "CentralAuth", package: "CentralAuth"),
+            ],
+            path: "Sources/CentralBench"
+        ),
         .testTarget(
             name: "CentralMailTests",
             dependencies: ["CentralMail"],
@@ -61,6 +73,7 @@ let package = Package(
                 .product(name: "CentralSync", package: "CentralSync"),
                 .product(name: "CentralAuth", package: "CentralAuth"),
                 .product(name: "CentralSyncTesting", package: "CentralSync"),
+                .product(name: "CentralGmail", package: "CentralGmail"),
             ],
             path: "Tests/CentralMailLiveTests"
         ),

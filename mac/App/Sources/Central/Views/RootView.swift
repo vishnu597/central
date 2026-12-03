@@ -10,6 +10,7 @@ struct RootView: View {
     @AppStorage("CentralSidebarWidth") private var sidebarWidth: Double = 236
     @AppStorage("CentralListWidth") private var listWidth: Double = 404
     @State private var router: KeyRouter?
+    @State private var hostWindow = WindowBox()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,10 +92,15 @@ struct RootView: View {
         .motion(.quick, value: model.paletteVisible)
         .motion(.quick, value: model.shortcutsVisible)
         .ignoresSafeArea()
+        .background(WindowReader { [hostWindow] window in
+            hostWindow.window = window
+            router?.window = window
+        })
         .onAppear {
             model.start()
             if router == nil {
                 let r = KeyRouter(model: model)
+                r.window = hostWindow.window
                 r.install()
                 router = r
             }
@@ -110,5 +116,34 @@ struct RootView: View {
 
     private func widthBinding(_ storage: Binding<Double>) -> Binding<CGFloat> {
         Binding(get: { CGFloat(storage.wrappedValue) }, set: { storage.wrappedValue = Double($0) })
+    }
+}
+
+/// Holds the main window without making it view state.
+@MainActor
+private final class WindowBox {
+    weak var window: NSWindow?
+}
+
+/// Hands the hosting `NSWindow` to `found` once the view is in a window.
+private struct WindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { Probe(found: found) }
+    func updateNSView(_ view: NSView, context: Context) {
+        if let window = view.window { found(window) }
+    }
+
+    private final class Probe: NSView {
+        let found: @MainActor (NSWindow) -> Void
+        init(found: @escaping @MainActor (NSWindow) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { found(window) }
+        }
     }
 }

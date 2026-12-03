@@ -162,3 +162,42 @@ private func form(_ request: URLRequest) -> [String: String] {
     await #expect(throws: OAuthError.reauthenticationRequired(accountID: "a", reason: .missingRefreshToken)) { try await client.accessToken(for: "a") }
     #expect(calls.value == 0)
 }
+
+@Test @MainActor func reconnectPassesLoginHint() async throws {
+    let (client, _) = setup { _ in (200, try fixture("authorization")) }
+    let seen = Counter()
+    let authorizer = Authorizer { url in
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        #expect(items.first(where: { $0.name == "login_hint" })?.value == "me@example.com")
+        seen.increment()
+        let state = try #require(items.first(where: { $0.name == "state" })?.value)
+        var callback = URLComponents(string: "com.example.central:/oauth")!
+        callback.queryItems = [.init(name: "state", value: state), .init(name: "code", value: "c")]
+        return callback.url!
+    }
+    try await client.authenticate(accountID: "a", authorizer: authorizer, loginHint: "me@example.com")
+    #expect(seen.value == 1)
+}
+
+@Test func googleDefaultsRequestIMAPScopeAlongsideGmailModify() {
+    let scopes = OAuthConfiguration.defaultGoogleScopes
+    #expect(scopes.contains("https://www.googleapis.com/auth/gmail.modify"))
+    #expect(scopes.contains(OAuthConfiguration.gmailIMAPScope))
+    #expect(OAuthConfiguration.gmailIMAPScope == "https://mail.google.com/")
+}
+
+@Test func grantedScopesComeFromTokenResponseAndDetectOlderGrants() async throws {
+    // The refresh response reports only gmail.modify: a grant from before IMAP was requested.
+    let (client, store) = setup { _ in (200, try fixture("refresh")) }
+    await store.save(.init(accessToken: "old", refreshToken: "refresh-a", expiresAt: .distantPast), accountID: "a")
+    #expect(await client.grantedScopes(for: "a") == [])
+    #expect(await store.load(accountID: "a")?.grants(OAuthConfiguration.gmailIMAPScope) == nil)
+    _ = try await client.accessToken(for: "a")
+    #expect(await client.grantedScopes(for: "a") == ["https://www.googleapis.com/auth/gmail.modify"])
+    #expect(await store.load(accountID: "a")?.grants(OAuthConfiguration.gmailIMAPScope) == false)
+    #expect(await client.grantedScopes(for: "missing") == nil)
+
+    let full = OAuthCredential(accessToken: "t", refreshToken: nil, expiresAt: .distantFuture,
+                               scopes: OAuthConfiguration.defaultGoogleScopes)
+    #expect(full.grants(OAuthConfiguration.gmailIMAPScope) == true)
+}

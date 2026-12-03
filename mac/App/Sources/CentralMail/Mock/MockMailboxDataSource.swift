@@ -30,6 +30,8 @@ public actor MockMailboxDataSource: MailboxDataSource {
     private var snoozeTimers: [ConversationKey: Task<Void, Never>] = [:]
     private var scheduled: [DraftID: (item: OutboxItem, timer: Task<Void, Never>)] = [:]
     private var backgroundStarted = false
+    private var removedAccounts: Set<AccountID> = []
+    private var signatures: [String: String] = [:]
     private let conversationCount: Int
     private let buildDate: Date
     private var isBuilt = false
@@ -78,7 +80,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
 
     // MARK: - Reads
 
-    public func accounts() -> [Account] { MockCorpus.accounts }
+    public func accounts() -> [Account] { MockCorpus.accounts.filter { !removedAccounts.contains($0.id) } }
 
     public func mailboxes() -> [Mailbox] {
         ensureBuilt()
@@ -88,7 +90,7 @@ public actor MockMailboxDataSource: MailboxDataSource {
                 if belongs(c, to: mb) { counts[key(mb), default: 0] += 1 }
             }
         }
-        return mailboxTemplate.map { mb in
+        return mailboxTemplate.filter { !removedAccounts.contains($0.accountID) }.map { mb in
             var m = mb
             m.unreadCount = counts[key(mb)] ?? 0
             return m
@@ -244,6 +246,55 @@ public actor MockMailboxDataSource: MailboxDataSource {
     public nonisolated func events() -> AsyncStream<MailEvent> { stream }
 
     // MARK: - Developer controls
+
+    // MARK: - Accounts, identities, contacts
+
+    /// The mock's stand-in for signing out: forgets the account's conversations.
+    public func removeAccount(_ id: AccountID) {
+        ensureBuilt()
+        removedAccounts.insert(id)
+        for key in store.keys where key.account == id { store[key] = nil; details[key] = nil }
+        order.removeAll { $0.account == id }
+        continuation.yield(.accountsChanged)
+        continuation.yield(.conversationsChanged)
+        continuation.yield(.mailboxesChanged)
+    }
+
+    public func sendIdentities() -> [SendIdentity] {
+        accounts().flatMap { account -> [SendIdentity] in
+            var result = [SendIdentity(accountID: account.id, address: account.emailAddress, displayName: MockCorpus.user.name,
+                                       isPrimary: true, isDefault: true, providerSignature: "\(MockCorpus.user.name)\n\(account.displayName)")]
+            if account.id == AccountID("work") {
+                result.append(SendIdentity(accountID: account.id, address: "hello@fieldnote.studio", displayName: "Fieldnote",
+                                           providerSignature: "The Fieldnote team"))
+            }
+            return result.map { identity in
+                var identity = identity
+                identity.customSignature = signatures[identity.id]
+                return identity
+            }
+        }
+    }
+
+    public func setSignature(_ signature: String?, account: AccountID, address: String) {
+        signatures[account.rawValue + "|" + address.lowercased()] = signature
+    }
+
+    public func contactSuggestions(_ text: String, limit: Int) -> [Person] {
+        ensureBuilt()
+        let needle = text.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !needle.isEmpty else { return [] }
+        var counts: [String: (person: Person, count: Int)] = [:]
+        let own = Set(MockCorpus.accounts.map { $0.emailAddress.lowercased() })
+        for c in store.values {
+            for p in c.participants where !own.contains(p.email.lowercased()) {
+                let words = (p.name + " " + p.email).lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) })
+                guard words.contains(where: { $0.hasPrefix(needle) }) else { continue }
+                counts[p.email.lowercased(), default: (p, 0)].count += 1
+            }
+        }
+        return counts.values.sorted { $0.count > $1.count }.prefix(limit).map(\.person)
+    }
 
     public func setOnline(_ isOnline: Bool) {
         guard online != isOnline else { return }

@@ -309,18 +309,8 @@ struct SnippetPickerView: View {
     }
 }
 
-/// Settings window (⌘,).
-struct SettingsView: View {
-    var body: some View {
-        TabView {
-            SnippetSettingsView()
-                .tabItem { Label("Snippets", systemImage: "text.quote") }
-        }
-        .frame(width: 640, height: 420)
-    }
-}
-
-private struct SnippetSettingsView: View {
+/// The Snippets tab of the Settings window (`SettingsView`).
+struct SnippetSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: Snippet.ID?
     @State private var editing = Snippet(name: "", body: "")

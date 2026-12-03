@@ -173,11 +173,4 @@ final class StalledClock: SyncClock {
     }
 }
 
-func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return await condition()
-}
+// `eventually(timeout:_:)` is shared with DeliveryTests.swift.

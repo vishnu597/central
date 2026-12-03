@@ -22,14 +22,16 @@ public actor OAuthClient: AccessTokenProvider {
     }
 
     /// Supply a stable, app-owned account identifier, not an unverified callback parameter.
+    /// `loginHint` pre-selects an address on the provider's sign-in page (reconnecting an account).
     @discardableResult
-    public func authenticate(accountID: AccountID, authorizer: any OAuthAuthorizing) async throws -> OAuthCredential {
+    public func authenticate(accountID: AccountID, authorizer: any OAuthAuthorizing, loginHint: String? = nil) async throws -> OAuthCredential {
         try validateConfiguration()
         let revision = revisions[accountID, default: 0]
         let pkce = try PKCE.generate()
         let state = try PKCE.randomURLSafeString()
         var components = URLComponents(url: configuration.authorizationEndpoint, resolvingAgainstBaseURL: false)!
         var params = configuration.additionalAuthorizationParameters
+        if let loginHint, !loginHint.isEmpty { params["login_hint"] = loginHint }
         params.merge(["client_id": configuration.clientID, "redirect_uri": configuration.redirectURI.absoluteString,
                       "response_type": "code", "scope": configuration.scopes.joined(separator: " "), "state": state,
                       "code_challenge": pkce.challenge, "code_challenge_method": "S256"], uniquingKeysWith: { _, value in value })
@@ -67,6 +69,12 @@ public actor OAuthClient: AccessTokenProvider {
         let credential = try await requiredCredential(accountID)
         if credential.accessToken != rejectedToken, credential.expiresAt.timeIntervalSince(now()) > 60 { return credential.accessToken }
         return try await refresh(accountID: accountID, credential: credential).accessToken
+    }
+
+    /// The scopes the provider granted for this account, as last reported by the token
+    /// endpoint. Empty when unknown; `nil` when there's no stored credential.
+    public func grantedScopes(for accountID: AccountID) async -> [String]? {
+        (try? await store.load(accountID: accountID.rawValue))?.scopes
     }
 
     /// Always removes this account locally, including when provider revocation fails.

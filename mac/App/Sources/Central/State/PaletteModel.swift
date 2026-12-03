@@ -23,7 +23,7 @@ extension AppModel {
             if command.group == .developer && mock == nil { continue }
             entries.append(PaletteEntry(
                 id: "cmd-" + command.rawValue, title: command.title(in: self), subtitle: nil, icon: command.icon,
-                keys: command.keys, keyStyle: command.keyStyle, group: command.group.rawValue,
+                keys: shortcuts.tokens(command), keyStyle: shortcuts.style(command), group: command.group.rawValue,
                 run: { [weak self] in self?.perform(command) }))
         }
         if canPerform(.snooze) {

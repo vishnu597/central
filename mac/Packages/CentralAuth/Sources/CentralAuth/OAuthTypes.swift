@@ -45,8 +45,14 @@ public struct OAuthConfiguration: Sendable {
         "https://graph.microsoft.com/Mail.ReadWrite", "https://graph.microsoft.com/Mail.Send",
     ]
 
-    /// The Gmail scope CentralGmail needs for sync, mutations and send.
-    public static let defaultGoogleScopes = ["https://www.googleapis.com/auth/gmail.modify"]
+    /// Full Gmail access. Required for IMAP (CentralGmail's IDLE push hints sign in with
+    /// SASL XOAUTH2, and Gmail's IMAP accepts only this scope). Grants from before Central
+    /// requested it lack it; the app then polls instead (see `OAuthCredential.grants(_:)`).
+    public static let gmailIMAPScope = "https://mail.google.com/"
+
+    /// The Gmail scopes Central requests: `gmail.modify` for the REST API (sync, mutations,
+    /// send), plus `https://mail.google.com/` for IMAP IDLE push hints.
+    public static let defaultGoogleScopes = ["https://www.googleapis.com/auth/gmail.modify", gmailIMAPScope]
 
     public static func google(clientID: String, redirectURI: URL, scopes: [String]) -> Self {
         .init(clientID: clientID,
@@ -87,6 +93,12 @@ public struct OAuthCredential: Codable, Equatable, Sendable {
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.scopes = scopes
+    }
+
+    /// Whether the provider reported granting `scope` (from the token response's `scope`
+    /// field, saved at exchange and refresh). `nil` when the grant's scopes are unknown.
+    public func grants(_ scope: String) -> Bool? {
+        scopes.isEmpty ? nil : scopes.contains(scope)
     }
 }
 

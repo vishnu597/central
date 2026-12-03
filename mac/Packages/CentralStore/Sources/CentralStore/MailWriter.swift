@@ -68,6 +68,7 @@ enum MailWriter {
                 sizeBytes: input.sizeBytes, headers: input.headers)
             if existing == nil {
                 try message.insert(db)
+                try ContactIndex.record(db, message: message)
             } else {
                 try message.update(db)
             }

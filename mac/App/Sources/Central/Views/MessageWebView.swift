@@ -100,6 +100,8 @@ struct MessageWebView: NSViewRepresentable {
     let designed: Bool
     let dark: Bool
     @Binding var height: CGFloat
+    /// Called each time a body finishes loading (ends the `OpenConversation` signpost).
+    var onLoad: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
 
@@ -123,6 +125,7 @@ struct MessageWebView: NSViewRepresentable {
 
     func updateNSView(_ view: EmailWebView, context: Context) {
         context.coordinator.height = $height
+        context.coordinator.onLoad = onLoad
         let key = "\(html.hashValue)-\(allowRemote)-\(dark)-\(designed)"
         guard context.coordinator.loadedKey != key else { return }
         context.coordinator.loadedKey = key
@@ -142,6 +145,7 @@ struct MessageWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var height: Binding<CGFloat>
         var loadedKey: String?
+        var onLoad: (() -> Void)?
         private var measureTask: Task<Void, Never>?
 
         init(height: Binding<CGFloat>) { self.height = height }
@@ -158,6 +162,7 @@ struct MessageWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onLoad?()
             measure(webView)
         }
 

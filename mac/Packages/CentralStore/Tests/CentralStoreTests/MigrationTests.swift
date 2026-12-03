@@ -7,7 +7,7 @@ import Testing
 @Suite struct MigrationTests {
     @Test func appliesAllMigrationsInOrder() async throws {
         let store = try CentralStore.temporary()
-        #expect(try await store.appliedMigrations() == ["v1_core", "v2_fullTextSearch", "v3_listIndexes", "v_snooze"])
+        #expect(try await store.appliedMigrations() == ["v1_core", "v2_fullTextSearch", "v3_listIndexes", "v4_semanticIndex", "v4_sendIdentitiesAndContacts", "v_snooze"])
     }
 
     @Test func usesWALAndForeignKeys() async throws {
@@ -34,7 +34,7 @@ import Testing
             try pool.close()
         }
         let store = try CentralStore(directory: dir)
-        #expect(try await store.appliedMigrations() == ["v1_core", "v2_fullTextSearch", "v3_listIndexes", "v_snooze"])
+        #expect(try await store.appliedMigrations() == ["v1_core", "v2_fullTextSearch", "v3_listIndexes", "v4_semanticIndex", "v4_sendIdentitiesAndContacts", "v_snooze"])
         #expect(try await store.account(id: "a1")?.emailAddress == "x@y.z")
         // Reopening is a no-op.
         let again = try CentralStore(directory: dir)
