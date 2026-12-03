@@ -172,6 +172,7 @@ public final class MailEnvironment: Sendable {
     /// The app became active (sync every account now, poll at the active interval) or
     /// resigned active / was hidden (poll at the slower background interval).
     public func setApplicationActive(_ isActive: Bool) async {
+        if isActive { await engine.reassertAvailability() }
         await coordinator.setAppActive(isActive)
     }
 

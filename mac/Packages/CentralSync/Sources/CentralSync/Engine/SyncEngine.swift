@@ -200,6 +200,22 @@ public actor SyncEngine {
         }
     }
 
+    /// Self-healing for missed lifecycle or reachability events. Call when there is direct
+    /// evidence the Mac is awake (the app became active): clears a stale `.asleep` left by a
+    /// `didWake` that never arrived (seen after days of sleep/dark-wake cycles) and re-reads
+    /// reachability in case a path update was lost. Without this the queue and outbox stay
+    /// paused, so sends and mailbox actions never go out while incoming sync keeps working.
+    public func reassertAvailability() async {
+        let before = suspensions
+        suspensions.remove(.asleep)
+        if reachability.isOnline { suspensions.remove(.offline) } else { suspensions.insert(.offline) }
+        guard suspensions != before else { return }
+        await applySuspensions()
+        if suspensions.isEmpty {
+            await requestRecovery(before.contains(.offline) ? .reconnected : .didWake)
+        }
+    }
+
     /// Call after the user re-authenticates an account whose requests were suspended.
     public func credentialsRestored(for account: AccountID) async {
         await queue.resume(account: account)

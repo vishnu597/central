@@ -79,6 +79,37 @@ struct SyncEngineTests {
         #expect(f.provider.performCalls.count == 1)
     }
 
+    @Test func reassertAvailabilityClearsMissedWake() async throws {
+        let f = Fixture(online: true, conversations: [a: .init()])
+        try await f.engine.start(runLoop: false)
+        await f.engine.handle(.willSleep)  // the matching didWake is never delivered
+        try await f.engine.perform(.markRead, on: [a], undoable: false)
+        _ = await f.engine.drainNow()
+        #expect(f.provider.performCalls.isEmpty)
+
+        await f.engine.reassertAvailability()
+        #expect(await f.engine.suspensions.isEmpty)
+        #expect(f.recoveries.values.last == .didWake)
+        _ = await f.engine.drainNow()
+        #expect(f.provider.performCalls.count == 1)
+    }
+
+    @Test func reassertAvailabilityRereadsReachability() async throws {
+        let f = Fixture(online: false, conversations: [a: .init()])
+        try await f.engine.start(runLoop: false)
+        #expect(await f.engine.suspensions == [.offline])
+        await f.engine.reassertAvailability()  // still offline: stays suspended, no recovery
+        #expect(await f.engine.suspensions == [.offline])
+        let recoveriesBefore = f.recoveries.values.count
+
+        // The path came back but the update was lost: only the current state is visible.
+        f.reachability.setOnlineSilently(true)
+        await f.engine.reassertAvailability()
+        #expect(await f.engine.suspensions.isEmpty)
+        #expect(f.recoveries.values.count == recoveriesBefore + 1)
+        #expect(f.recoveries.values.last == .reconnected)
+    }
+
     @Test func lifecycleMonitorEventsAreObserved() async throws {
         let f = Fixture(online: true, conversations: [:])
         try await f.engine.start(runLoop: false)
