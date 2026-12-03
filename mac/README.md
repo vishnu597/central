@@ -94,6 +94,9 @@ for p in Packages/*/ App; do (cd "$p" && swift build && swift test); done
 open App/build/Central.app --args -CentralMockData YES
 ```
 
+Performance targets (brief section 4) have a benchmark, `App/scripts/bench.sh`, and
+`os_signpost` instrumentation. Method and the latest results are in [PERFORMANCE.md](PERFORMANCE.md).
+
 `App/Tests/CentralMailLiveTests` runs the real `GmailMailProvider` against a stateful
 fake Gmail served by a `URLProtocol`. The data flows through `MailSyncCoordinator`,
 `CentralStore` and `LiveMailboxDataSource`. The tests cover first sync, paging, search

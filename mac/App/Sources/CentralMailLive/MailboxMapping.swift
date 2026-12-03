@@ -162,9 +162,25 @@ enum MailboxMapping {
             let value = token.value.contains(" ") ? "\"\(token.value)\"" : token.value
             return "\(token.key.rawValue):\(value)"
         }
-        let text = query.text.trimmingCharacters(in: .whitespaces)
+        let text = asYouTypeText(query.text.trimmingCharacters(in: .whitespaces), hasTokens: !parts.isEmpty)
         if !text.isEmpty { parts.append(text) }
         return parts.joined(separator: " ")
+    }
+
+    /// Drops a trailing one-character word while the user is still typing it ("contract r"),
+    /// as long as something else constrains the search. FTS5 has no one-letter prefix index,
+    /// so `r*` expands to every term starting with r. It costs more than the rest of the
+    /// query (≈2× on 100k messages) and barely narrows the results; the next keystroke
+    /// brings the word back as an indexed prefix.
+    static func asYouTypeText(_ text: String, hasTokens: Bool) -> String {
+        guard !text.contains("\"") else { return text }
+        var words = text.split(separator: " ", omittingEmptySubsequences: true)
+        guard let last = words.last, last.count == 1, last.allSatisfy({ $0.isLetter || $0.isNumber }),
+              words.count > 1 || hasTokens else { return text }
+        words.removeLast()
+        // A dangling OR/AND would make the query invalid.
+        while let tail = words.last, ["OR", "AND"].contains(tail) { words.removeLast() }
+        return words.joined(separator: " ")
     }
 
     // MARK: Bodies
