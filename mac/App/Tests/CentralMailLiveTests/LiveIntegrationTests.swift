@@ -1,3 +1,4 @@
+import CentralAuth
 import CentralCore
 import CentralMail
 import CentralMailLive
@@ -99,6 +100,38 @@ import Testing
         }
         #expect(updates == [[]])
         await env.stop()
+    }
+
+    /// Regression: `start()` used to start the engine before registering providers, so the
+    /// launch drain saw no provider, read it as `authenticationRequired`, and suspended the
+    /// account's queued work for the whole session.
+    @Test func workQueuedBeforeRelaunchIsSentAtLaunch() async throws {
+        let credentials = MemoryCredentials()
+        await credentials.save(OAuthCredential(accessToken: "t", refreshToken: "r", expiresAt: .distantFuture),
+                               accountID: "acct-1")
+        let auth = AuthConfiguration(
+            google: .google(clientID: "test", redirectURI: URL(string: "com.test:/cb")!, scopes: []), microsoft: nil)
+        func make() throws -> MailEnvironment {
+            var queue = MailboxOperationQueue.Configuration()
+            queue.undoGraceWindow = 0
+            return try MailEnvironment(
+                directory: directory, auth: auth, credentials: credentials,
+                reachability: FakeReachability(isOnline: true), lifecycle: nil, session: gmail.session,
+                gmailBaseURL: gmail.baseURL, queueConfiguration: queue)
+        }
+
+        let first = try make()
+        let account = try await connect(first)
+        let key = ConversationKey(account: account.id, conversation: ConversationID("t1"))
+        await first.data.enqueue(MailOperation(action: .archive, conversationIDs: [key]))
+        await first.stop()  // quit before the queue drained
+        #expect(!gmail.mutationPaths.contains { $0.hasSuffix("/threads/t1/modify") })
+
+        let second = try make()
+        await second.start()
+        #expect(await eventually(timeout: .seconds(5)) { gmail.mutationPaths.contains { $0.hasSuffix("/threads/t1/modify") } })
+        #expect(!gmail.labels(ofThread: "t1").contains("INBOX"))
+        await second.stop()
     }
 
     @Test func archiveThenUndoRoundTripsThroughProvider() async throws {

@@ -40,6 +40,8 @@ public final class MailEnvironment: Sendable {
     /// no usable NaturalLanguage model; keyword search works either way.
     public let indexer: SemanticIndexer?
     public let auth: AuthConfiguration
+    /// Gmail IMAP IDLE push hints; `nil` when disabled (tests, `CentralDisableIMAPIdle`).
+    public let push: GmailPushHints?
     private let credentials: any CredentialStore
     private let session: URLSession?
     private let gmailBaseURL: URL?
@@ -53,7 +55,8 @@ public final class MailEnvironment: Sendable {
                 reachability: any ReachabilityMonitoring = NetworkPathReachability(),
                 lifecycle: (any LifecycleMonitoring)? = nil,
                 session: URLSession? = nil, gmailBaseURL: URL? = nil, graphBaseURL: URL? = nil,
-                pollingInterval: Duration = .seconds(60),
+                pollingPolicy: PollingPolicy = PollingPolicy(),
+                imapTransport: GmailPushHints.TransportFactory? = nil,
                 clock: any SyncClock = SystemClock(),
                 queueConfiguration: MailboxOperationQueue.Configuration = .init(),
                 outboxConfiguration: Outbox.Configuration = .init(),
@@ -63,15 +66,23 @@ public final class MailEnvironment: Sendable {
         let store = try CentralStore(directory: directory.appendingPathComponent("Mail", isDirectory: true))
         let router = MailProviderRouter()
         let persistence = try SQLiteOperationPersistence(url: directory.appendingPathComponent("sync.sqlite"))
-        // Recovery (wake, reconnect, credentials restored, conflicts) re-runs incoming sync.
-        let recoveryTarget = Mutex<MailSyncCoordinator?>(nil)
+        // Recovery (wake, reconnect, credentials restored, conflicts) re-runs incoming sync
+        // immediately; wake and reconnect also re-open IDLE connections, which won't have
+        // survived sleep or a network change.
+        let recoveryTarget = Mutex<(MailSyncCoordinator, GmailPushHints?)?>(nil)
         let engine = SyncEngine.make(
             persistence: persistence, local: StoreLocalMailbox(store: store), provider: router,
             reachability: reachability, lifecycle: lifecycle, clock: clock, queueConfiguration: queueConfiguration,
             outboxConfiguration: outboxConfiguration,
-            recovery: { _ in await recoveryTarget.withLock { $0 }?.syncAll() })
-        let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, pollingInterval: pollingInterval)
-        recoveryTarget.withLock { $0 = coordinator }
+            recovery: { reason in
+                guard let (coordinator, push) = recoveryTarget.withLock({ $0 }) else { return }
+                if reason == .didWake || reason == .reconnected { await push?.reconnectAll() }
+                await coordinator.syncAll()
+            })
+        let coordinator = MailSyncCoordinator(store: store, queue: engine.queue, policy: pollingPolicy)
+        let push = imapTransport.map { GmailPushHints(coordinator: coordinator, transport: $0) }
+        recoveryTarget.withLock { $0 = (coordinator, push) }
+        self.push = push
         let outboxFiles = directory.appendingPathComponent("Outbox", isDirectory: true)
         let indexer = semanticEmbedder.map { SemanticIndexer(index: SemanticIndex(store: store, embedder: $0)) }
         self.indexer = indexer
@@ -102,12 +113,21 @@ public final class MailEnvironment: Sendable {
 
     /// Starts the engine and incoming sync for every account whose provider is configured.
     public func start() async {
-        try? await engine.start()
+        // Register providers before the engine starts: its launch recovery drains the queue
+        // and outbox at once, and an account with no provider yet reads as
+        // `authenticationRequired`, which suspended that account's sends and mailbox actions
+        // for the rest of the session.
+        var accounts: [Account] = []
         var registered: [any MailProvider] = []
         for account in (try? await store.accounts()) ?? [] {
             guard let provider = try? makeProvider(for: account.provider, accountID: account.id) else { continue }
             await register(provider)
             registered.append(provider)
+            accounts.append(account)
+        }
+        try? await engine.start()
+        for account in accounts {
+            if let tokens = tokenClient(for: account.provider) { await startPush(for: account, tokens: tokens) }
         }
         await indexer?.schedule()
         await coordinator.syncAll()
@@ -120,6 +140,7 @@ public final class MailEnvironment: Sendable {
 
     public func stop() async {
         await indexer?.stop()
+        await push?.stopAll()
         await coordinator.stop()
         await engine.stop()
     }
@@ -178,6 +199,7 @@ public final class MailEnvironment: Sendable {
             if let rekeyed { await register(rekeyed) }
             await engine.credentialsRestored(for: match.id)
             await coordinator.syncNow(match.id)
+            if let tokens = tokens ?? tokenClient(for: kind) { await startPush(for: match, tokens: tokens) }
             if let rekeyed { await refreshIdentities(rekeyed) }
             return match
         }
@@ -188,7 +210,15 @@ public final class MailEnvironment: Sendable {
         await register(provider)
         await coordinator.syncNow(account.id)
         await refreshIdentities(provider)
+        if let tokens = tokens ?? tokenClient(for: kind) { await startPush(for: account, tokens: tokens) }
         return account
+    }
+
+    /// The app became active (sync every account now, poll at the active interval) or
+    /// resigned active / was hidden (poll at the slower background interval).
+    public func setApplicationActive(_ isActive: Bool) async {
+        if isActive { await engine.reassertAvailability() }
+        await coordinator.setAppActive(isActive)
     }
 
     /// Reconnects an account whose credentials expired or were revoked. `signedInAs` holds the
@@ -217,6 +247,7 @@ public final class MailEnvironment: Sendable {
     /// credentials (revoking the grant with the provider when possible). Other accounts
     /// are untouched.
     public func removeAccount(_ id: AccountID) async throws {
+        await push?.stop(id)
         await coordinator.remove(account: id)
         await router.remove(account: id)
         let outgoing = try await engine.removeAccount(id)
@@ -252,6 +283,14 @@ public final class MailEnvironment: Sendable {
         }
         try? await store.replaceSendIdentities(identities, accountID: account.id)
         await data.accountsChanged()
+    }
+
+    /// Starts Gmail IDLE for the account when enabled. Grants that report scopes without
+    /// `https://mail.google.com/` (signed in before Central requested it) skip IDLE and poll.
+    private func startPush(for account: Account, tokens: any AccessTokenProvider) async {
+        guard let push, account.provider == .gmail else { return }
+        let scopes = await (tokens as? OAuthClient)?.grantedScopes(for: account.id)
+        await push.start(account: account, tokens: tokens, grantedScopes: scopes)
     }
 
     private func register(_ provider: any MailProvider) async {
