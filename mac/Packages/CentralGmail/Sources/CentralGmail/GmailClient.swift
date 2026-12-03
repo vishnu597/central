@@ -113,7 +113,10 @@ public struct GmailClient: GmailAPI {
         return try await listMessages(query: "in:sent rfc822msgid:\(messageID)")
     }
     public func sync(from cursor: GmailHistoryCursor? = nil, receive: @Sendable (GmailSyncEvent) async throws -> Void) async throws {
-        try await GmailSyncEngine(client: self).sync(from: cursor, receive: receive)
+        // Sync runs at background priority so the user's own actions keep a share of the budget.
+        try await GmailRequestPacer.$isBackground.withValue(true) {
+            try await GmailSyncEngine(client: self).sync(from: cursor, receive: receive)
+        }
     }
 
     func history(startHistoryID: String, pageToken: String?) async throws -> HistoryPage {
@@ -178,6 +181,7 @@ public struct GmailClient: GmailAPI {
                 continue
             }
             if (200..<300).contains(response.statusCode) {
+                await pacer?.succeeded()
                 if T.self == EmptyResponse.self { return try JSONDecoder().decode(T.self, from: Data("{}".utf8)) }
                 return try JSONDecoder().decode(T.self, from: data)
             }
@@ -186,14 +190,16 @@ public struct GmailClient: GmailAPI {
             let status = response.statusCode
             let rateLimited = Self.isRateLimited(status: status, failure: failure, body: data)
             Self.log.notice("Gmail \(method, privacy: .public) \(path.first ?? "", privacy: .public) -> HTTP \(status, privacy: .public) \(failure?.error.errors?.first?.reason ?? failure?.error.status ?? "", privacy: .public) attempt \(attempt, privacy: .public)")
-            if retryable, (rateLimited || (500...599).contains(status)), attempt < retryPolicy.maximumRetries {
+            // A throttled request was rejected before Gmail acted on it, so even non-idempotent calls
+            // (drafts, sends) can safely wait and retry. Server errors are retried only when idempotent.
+            if (rateLimited || (retryable && (500...599).contains(status))), attempt < retryPolicy.maximumRetries {
                 // Retry-After is a provider lower bound, not capped by our exponential backoff ceiling.
                 let exponential = min(retryPolicy.maximumDelay, retryPolicy.initialDelay * pow(2, Double(attempt)))
                 let delay = max(after ?? 0, exponential * min(1, max(0, retryPolicy.jitter())))
                 attempt += 1
                 // Hold every other request for this account too; otherwise the parallel fetches
                 // keep spending the per-user budget and the limit never clears.
-                if rateLimited { await pacer?.pause(for: delay) }
+                if rateLimited { await pacer?.throttled(pause: delay) }
                 try await sleep(delay)
                 continue
             }
@@ -244,10 +250,13 @@ struct APIError: Decodable {
     struct Reason: Decodable { let reason: String }
 }
 
-/// Client-side pacing for one Gmail account. Gmail allows about 250 quota units per user per
-/// second (`messages.get` costs 5), and a burst of parallel fetches trips that limit long before
-/// the per-minute quota. A token bucket keeps the steady rate well under it, and `pause(for:)`
-/// stops every request for the account while Gmail is asking us to back off.
+/// Client-side pacing for one Gmail account, shared by every client for it.
+///
+/// Gmail's per-user limit depends on the Cloud project's quota, and live runs saw it cut in at
+/// about 140 calls a minute, far below the documented default. So the rate adapts: it starts
+/// under that, halves (and every request for the account pauses) whenever Gmail throttles,
+/// and creeps back up after a run of successes. Background sync keeps a few tokens in reserve
+/// so the user's own actions (mark read, archive, drafts, sends) aren't stuck behind a backfill.
 public actor GmailRequestPacer {
     private static let registry = Mutex<[AccountID: GmailRequestPacer]>([:])
     /// The one pacer for an account; Gmail's limit is per user, not per client instance.
@@ -262,20 +271,37 @@ public actor GmailRequestPacer {
     /// Disables pacing (tests against local fakes).
     public static let unpaced = GmailRequestPacer(requestsPerSecond: .infinity, burst: Int.max)
 
-    private let rate: Double
+    /// Set for requests made by background work such as sync.
+    @TaskLocal public static var isBackground = false
+
+    public let minimumRate: Double
+    public let maximumRate: Double
     private let burst: Double
+    private let reserve: Double
+    private let minimumPause: TimeInterval
+    private let successesPerStep: Int
+    public private(set) var rate: Double
     private var tokens: Double
     private var last = ContinuousClock.now
     private var pausedUntil: ContinuousClock.Instant?
+    private var successes = 0
 
-    public init(requestsPerSecond: Double = 20, burst: Int = 10) {
-        self.rate = max(0.1, requestsPerSecond)
+    public init(requestsPerSecond: Double = 2, minimumRate: Double = 1, maximumRate: Double = 20,
+                burst: Int = 10, interactiveReserve: Int = 3, minimumPause: TimeInterval = 10, successesPerStep: Int = 30) {
+        self.rate = max(0.01, requestsPerSecond)
+        self.minimumRate = min(max(0.01, minimumRate), self.rate)
+        self.maximumRate = max(maximumRate, self.rate)
         self.burst = Double(max(1, burst))
+        self.reserve = Double(max(0, min(interactiveReserve, burst - 1)))
         self.tokens = Double(max(1, burst))
+        self.minimumPause = max(0, minimumPause)
+        self.successesPerStep = max(1, successesPerStep)
     }
 
     public func acquire() async throws {
         guard rate.isFinite else { return }
+        // Background work leaves `reserve` tokens for interactive requests.
+        let needed = Self.isBackground ? 1 + reserve : 1
         while true {
             try Task.checkCancellation()
             let now = ContinuousClock.now
@@ -285,9 +311,33 @@ public actor GmailRequestPacer {
             }
             tokens = min(burst, tokens + (now - last).seconds * rate)
             last = now
-            if tokens >= 1 { tokens -= 1; return }
-            try await Task.sleep(for: .seconds((1 - tokens) / rate))
+            if tokens >= needed { tokens -= 1; return }
+            try await Task.sleep(for: .seconds((needed - tokens) / rate))
         }
+    }
+
+    /// A request succeeded: after enough in a row, allow a little more.
+    public func succeeded() {
+        guard rate.isFinite else { return }
+        successes += 1
+        if successes >= successesPerStep {
+            successes = 0
+            rate = min(maximumRate, rate + 0.25)
+        }
+    }
+
+    /// Gmail throttled a request: slow down and hold every request for the account.
+    public func throttled(pause seconds: TimeInterval) {
+        guard rate.isFinite else { return }
+        // Requests already in flight get throttled together; count that as one signal, not several.
+        if let pausedUntil, pausedUntil > ContinuousClock.now {
+            pause(for: seconds)
+            return
+        }
+        successes = 0
+        rate = max(minimumRate, rate / 2)
+        tokens = 0
+        pause(for: max(seconds, minimumPause))
     }
 
     public func pause(for seconds: TimeInterval) {
