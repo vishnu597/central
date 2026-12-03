@@ -75,6 +75,18 @@ struct CentralCommands: Commands {
         CommandGroup(replacing: .newItem) {
             item(.compose)
         }
+        // ⌘Z: the text field's own undo while editing, the app's Undo (same as `z`) otherwise.
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") {
+                switch KeyRoutePolicy.undoRoute(textFocused: KeyRouter.textHasFocus(in: NSApp.keyWindow)) {
+                case .textField: NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                case .app: model.performUndo()
+                }
+            }
+            .keyboardShortcut("z")
+            Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
         CommandGroup(after: .newItem) {
             Divider()
             item(.reply)

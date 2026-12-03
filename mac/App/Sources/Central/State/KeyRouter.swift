@@ -13,7 +13,12 @@ final class KeyRouter {
     private let model: AppModel
     private var monitor: Any?
     /// The main window. Keys typed in other windows (Settings) are ignored.
-    weak var window: NSWindow?
+    weak var window: NSWindow? {
+        didSet { if let window { claimLaunchFocus(in: window) } }
+    }
+    private var launchFocusClaimed = false
+    /// Set by the first key-down, so the launch reset never undoes something the user did.
+    private var userTyped = false
 
     init(model: AppModel) {
         self.model = model
@@ -39,6 +44,33 @@ final class KeyRouter {
         static let delete: UInt16 = 51
     }
 
+    /// Whether a text field or editor in `window` has keyboard focus.
+    static func textHasFocus(in window: NSWindow?) -> Bool {
+        switch window?.firstResponder {
+        case let text as NSText: text.isEditable
+        case let field as NSTextField: field.isEditable
+        default: false
+        }
+    }
+
+    /// On launch the conversation list has focus, not the search field. AppKit's window
+    /// restoration (and SwiftUI's first-key-view pick) can hand the first responder to the
+    /// search field after the window appears, so the reset runs on the next turn and once
+    /// more after restoration settles — unless the user has started typing by then.
+    private func claimLaunchFocus(in window: NSWindow) {
+        guard !launchFocusClaimed else { return }
+        launchFocusClaimed = true
+        window.initialFirstResponder = nil
+        let reset = { @MainActor [weak self, weak window] in
+            guard let self, let window, !self.userTyped, self.model.composer == nil, !self.model.paletteVisible else { return }
+            if Self.textHasFocus(in: window) { window.makeFirstResponder(nil) }
+            self.model.searchFocused = false
+            self.model.focus(.list)
+        }
+        DispatchQueue.main.async { MainActor.assumeIsolated(reset) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated(reset) }
+    }
+
     /// Returns true when the event was consumed.
     private func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -49,8 +81,10 @@ final class KeyRouter {
         let isDown = code == Key.down
         let window = event.window
         if let main = self.window, window !== main { return false }
+        userTyped = true
         if model.shortcuts.isRecording { return false }
-        let typing = (window?.firstResponder as? NSTextView)?.isEditable == true
+        // A stale `searchFocused` also counts: better a dead key than a stray command.
+        let typing = Self.textHasFocus(in: window) || model.searchFocused
         let resolver = model.shortcuts.resolver
         let stroke = KeyStroke(event: event)
 
@@ -77,6 +111,17 @@ final class KeyRouter {
         }
 
         if typing {
+            // ⌘K (and any other always-available chord) still reaches the app from a text field;
+            // single keys and sequences never do.
+            if let stroke {
+                let command = resolver.command(forMenu: KeyBinding(stroke))
+                    ?? resolver.command(forKey: KeyBinding(stroke), activeScopes: model.activeShortcutScopes)
+                if KeyRoutePolicy.route(stroke, command: command, textFocused: true) == .app,
+                   let command, let c = Command(rawValue: command) {
+                    run(c)
+                    return true
+                }
+            }
             guard model.searchFocused else { return false }
             if isEscape {
                 model.escapeSearch()
@@ -151,12 +196,17 @@ final class KeyRouter {
 
 extension KeyRouter {
     private func run(_ command: Command) {
-        if command == .undo, model.pendingUndoSend != nil { model.undoSendIfPending(); return }
+        if command == .undo { model.performUndo(); return }
         model.perform(command)
     }
 }
 
 extension AppModel {
+    /// The app's Undo (`z`, and ⌘Z outside text fields): an unsent message first, then the last action.
+    func performUndo() {
+        if pendingUndoSend != nil { undoSendIfPending() } else { perform(.undo) }
+    }
+
     func undoSendIfPending() {
         if let id = pendingUndoSend { undoSend(id) }
     }
