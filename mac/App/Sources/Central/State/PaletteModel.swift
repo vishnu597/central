@@ -26,6 +26,17 @@ extension AppModel {
                 keys: shortcuts.tokens(command), keyStyle: shortcuts.style(command), group: command.group.rawValue,
                 run: { [weak self] in self?.perform(command) }))
         }
+        if canPerform(.snooze) {
+            for (preset, date) in SchedulePreset.available(SchedulePreset.snoozeChoices) {
+                entries.append(PaletteEntry(
+                    id: "snooze-" + preset.rawValue, title: "Snooze until \(preset.title().lowercased())", subtitle: Formatting.later(date),
+                    icon: .snoozed, keys: [], keyStyle: .chord, group: Command.Group.triage.rawValue,
+                    run: { [weak self] in
+                        guard let self else { return }
+                        self.perform(.snooze(until: date), on: self.targets.map(\.id), label: "Snoozed until \(Formatting.later(date))")
+                    }))
+            }
+        }
         for mb in mailboxes {
             let accountName = account(mb.accountID)?.displayName ?? ""
             entries.append(PaletteEntry(
@@ -108,6 +119,7 @@ extension AppModel {
         case .inbox: .inbox
         case .starred: .starred
         case .snoozed: .snoozed
+        case .scheduled: .outbox
         case .important: .important
         case .sent: .sent
         case .drafts: .drafts

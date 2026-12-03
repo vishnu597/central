@@ -27,6 +27,8 @@ public actor MockMailboxDataSource: MailboxDataSource {
     private var drafts: [DraftID: ComposeDraft] = [:]
     private var outbox: [DraftID: OutboxItem] = [:]
     private var deliveredDrafts: Set<DraftID> = []
+    private var snoozeTimers: [ConversationKey: Task<Void, Never>] = [:]
+    private var scheduled: [DraftID: (item: OutboxItem, timer: Task<Void, Never>)] = [:]
     private var backgroundStarted = false
     private var removedAccounts: Set<AccountID> = []
     private var signatures: [String: String] = [:]
@@ -186,6 +188,40 @@ public actor MockMailboxDataSource: MailboxDataSource {
             try? await Task.sleep(for: .milliseconds(1100))
             await self?.finishSend(draft.id)
         }
+    }
+
+    public func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws {
+        guard !deliveredDrafts.contains(draft.id), scheduled[draft.id] == nil else { return } // idempotent
+        drafts[draft.id] = draft
+        let item = OutboxItem(draft: draft, state: .scheduledLater(at: date))
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            await self?.sendScheduled(draft.id)
+        }
+        scheduled[draft.id] = (item, timer)
+        publishOutbox(item)
+    }
+
+    public func scheduledSends() async -> [OutboxItem] {
+        scheduled.values.map(\.item).sorted { Self.sendDate($0) < Self.sendDate($1) }
+    }
+
+    public func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft? {
+        guard let entry = scheduled.removeValue(forKey: id) else { return nil }
+        entry.timer.cancel()
+        outbox[id] = nil
+        return entry.item.draft
+    }
+
+    private func sendScheduled(_ id: DraftID) {
+        guard let entry = scheduled.removeValue(forKey: id) else { return }
+        send(entry.item.draft)
+    }
+
+    private static func sendDate(_ item: OutboxItem) -> Date {
+        if case .scheduledLater(let at) = item.state { return at }
+        return .distantFuture
     }
 
     public nonisolated func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error> {
@@ -352,9 +388,45 @@ public actor MockMailboxDataSource: MailboxDataSource {
             case .removeLabel(let l): c.mailboxIDs.remove(l); c.labelIDs.removeAll { $0 == l }
             case .markSpam:
                 c.mailboxIDs = gmail ? ["SPAM"] : ["junkemail"]
+            case .snooze(let until):
+                if gmail { c.mailboxIDs.remove("INBOX") } else { c.mailboxIDs = ["archive"] }
+                c.mailboxIDs.insert("SNOOZED")
+                c.snoozedUntil = until
+                scheduleReturn(id, at: until)
+            case .unsnooze:
+                c.mailboxIDs.remove("SNOOZED")
+                if gmail { c.mailboxIDs.insert("INBOX") } else { c.mailboxIDs = ["inbox"] }
+                c.snoozedUntil = nil
+                snoozeTimers.removeValue(forKey: id)?.cancel()
             }
             store[id] = c
         }
+    }
+
+    private func scheduleReturn(_ id: ConversationKey, at date: Date) {
+        snoozeTimers[id]?.cancel()
+        snoozeTimers[id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            await self?.returnFromSnooze(id)
+        }
+    }
+
+    /// The snooze fired: back to the top of the inbox, unread.
+    private func returnFromSnooze(_ id: ConversationKey) {
+        snoozeTimers[id] = nil
+        guard var c = store[id], c.snoozedUntil != nil else { return }
+        let gmail = provider(c.accountID) == .gmail
+        c.mailboxIDs.remove("SNOOZED")
+        if gmail { c.mailboxIDs.insert("INBOX") } else { c.mailboxIDs = ["inbox"] }
+        c.snoozedUntil = nil
+        c.isUnread = true
+        c.date = .now
+        store[id] = c
+        order.removeAll { $0 == id }
+        order.insert(id, at: 0)
+        continuation.yield(.conversationsChanged)
+        continuation.yield(.mailboxesChanged)
     }
 
     private func deliver(_ op: MailOperation) {

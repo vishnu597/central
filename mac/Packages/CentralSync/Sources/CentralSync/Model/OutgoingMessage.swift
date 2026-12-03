@@ -50,6 +50,9 @@ public struct OutgoingMessage: Identifiable, Codable, Sendable, Hashable {
     public var updatedAt: Date
     /// When a queued message becomes eligible to send (end of the undo-send window).
     public var sendAt: Date?
+    /// The time the user chose with "Send later", or `nil` for an ordinary send. Optional so
+    /// messages persisted before scheduled send existed still decode.
+    public var scheduledSendAt: Date?
     public var nextAttemptAt: Date?
     public var attempts: Int
     /// The previous attempt may have reached the provider; look it up before re-sending.
@@ -97,6 +100,7 @@ public struct OutgoingMessage: Identifiable, Codable, Sendable, Hashable {
         self.createdAt = createdAt
         self.updatedAt = createdAt
         self.sendAt = nil
+        self.scheduledSendAt = nil
         self.nextAttemptAt = nil
         self.attempts = 0
         self.requiresVerification = false
@@ -108,6 +112,9 @@ public struct OutgoingMessage: Identifiable, Codable, Sendable, Hashable {
     }
 
     public var allRecipients: [EmailAddress] { to + cc + bcc }
+
+    /// Waiting in the outbox for a time the user chose ("Send later").
+    public var isScheduled: Bool { status == .queued && scheduledSendAt != nil }
 
     /// Content fields the composer may edit; status/bookkeeping is owned by the outbox.
     public mutating func updateContent(from other: OutgoingMessage) {

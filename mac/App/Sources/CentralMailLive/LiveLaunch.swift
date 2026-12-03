@@ -88,6 +88,12 @@ final class DeferredMailboxDataSource: MailboxDataSource {
         await live?.setSignature(signature, account: account, address: address)
     }
     func contactSuggestions(_ text: String, limit: Int) async -> [Person] { await live?.contactSuggestions(text, limit: limit) ?? [] }
+    func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws {
+        guard let live = await live else { throw MailDataError.rejected(Self.unavailable) }
+        try await live.scheduleSend(draft, at: date)
+    }
+    func scheduledSends() async -> [OutboxItem] { await live?.scheduledSends() ?? [] }
+    func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft? { await live?.cancelScheduledSend(id) }
 
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error> {
         let environment = environment

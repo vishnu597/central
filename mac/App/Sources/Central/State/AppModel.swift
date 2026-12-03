@@ -46,14 +46,14 @@ final class AppModel {
     var accounts: [Account] = []
     var mailboxes: [Mailbox] = []
     var syncProgress: [AccountID: SyncProgress] = [:]
+    /// Semantic search indexing (background, non-blocking). nil until the index reports.
+    var searchIndexProgress: SearchIndexProgress?
     /// Every address each account can send as, primary first, with signatures.
     var identities: [SendIdentity] = []
     /// Accounts whose credentials expired or were revoked; their changes wait for a reconnect.
     var needsReconnect: Set<AccountID> = []
     /// Accounts with a browser sign-in in progress.
     var reconnecting: Set<AccountID> = []
-    /// Semantic search indexing (background, non-blocking). nil until the index reports.
-    var searchIndexProgress: SearchIndexProgress?
     var isOnline = true
     var collapsedAccounts: Set<AccountID> = []
     /// Accounts whose rarely used mailboxes (Spam, Trash …) are revealed.
@@ -99,6 +99,13 @@ final class AppModel {
     // Composer & outbox
     var composer: ComposerModel?
     var outbox: [DraftID: OutboxItem] = [:]
+
+    // Snooze, send later, snippets (AppModel+Later.swift)
+    var schedulePicker: SchedulePicker?
+    /// Messages waiting for their "Send later" time, for the Scheduled mailbox.
+    var scheduledItems: [OutboxItem] = []
+    var scheduledCursor: DraftID?
+    let snippets = SnippetStore()
 
     // Overlays
     var paletteVisible = false { didSet { if paletteVisible != oldValue { paletteQuery = ""; paletteIndex = 0 } } }
@@ -249,6 +256,7 @@ final class AppModel {
         case .trash: "Trash"
         case .spam: "Spam"
         case .snoozed: "Snoozed"
+        case .scheduled: "Scheduled"
         case .important: "Important"
         case .label: "Labels"
         case .folder: "Folders"
@@ -262,7 +270,7 @@ final class AppModel {
         }
     }
 
-    static let unifiedRoles: [MailboxRole] = [.inbox, .starred, .sent, .drafts, .archive]
+    static let unifiedRoles: [MailboxRole] = [.inbox, .starred, .snoozed, .sent, .drafts, .scheduled, .archive]
 
     /// Sidebar order, for keyboard navigation.
     var sidebarScopes: [MailboxScope] {
@@ -338,6 +346,7 @@ final class AppModel {
         let previousIndex = cursorIndex
         // A new scope starts at one page; a refresh re-reads only the rows the user reached.
         let limit = resetCursor ? Self.pageSize : window.refreshLimit
+        if isScheduledScope { await refreshScheduled() }
         let page = await data.conversations(in: scope, after: nil, limit: limit)
         guard token == listToken else { return }
         if resetCursor { window.clear() }
@@ -581,6 +590,8 @@ final class AppModel {
         case .restore, .unarchive: return role == .trash || role == .spam || role == .archive
         case .setStarred(let v): return !v && role == .starred && !isSearching
         case .setUnread, .addLabel, .removeLabel: return false
+        case .snooze: return true
+        case .unsnooze: return role == .snoozed && !isSearching
         }
     }
 
@@ -622,6 +633,9 @@ final class AppModel {
             return !imagesAllowed.contains(d.id) && d.messages.contains(where: \.hasRemoteContent)
         case .open: return cursorID != nil && !focusMode
         case .back: return focusMode
+        case .snooze: return !targets.isEmpty
+        case .unsnooze: return targets.contains { $0.snoozedUntil != nil }
+        case .sendLater, .insertSnippet: return composer != nil
         case .devToggleOffline, .devFailNextAction, .devFailNextSend, .devDeliverMail: return mock != nil
         default: return true
         }
@@ -635,6 +649,13 @@ final class AppModel {
         case .reply: if let d = readerDetail { openComposer(.reply(d.id)) }
         case .replyAll: if let d = readerDetail { openComposer(.replyAll(d.id)) }
         case .forward: if let d = readerDetail { openComposer(.forward(d.id)) }
+        case .sendLater: if let composer { openSendLaterPicker(composer) }
+        case .insertSnippet: composer?.openSnippetPicker(target: nil)
+        case .manageSnippets: openSnippetSettings()
+        case .snooze: openSnoozePicker()
+        case .unsnooze: perform(.unsnooze, on: targets.filter { $0.snoozedUntil != nil }.map(\.id), label: "Moved back to Inbox")
+        case .goSnoozed: goUnified(.snoozed)
+        case .goScheduled: goUnified(.scheduled)
         case .archive: perform(.archive, on: ids, label: "Archived")
         case .trash: perform(.trash, on: ids, label: "Moved to trash")
         case .markSpam: perform(.markSpam, on: ids, label: "Reported as spam")
@@ -1160,7 +1181,11 @@ final class AppModel {
     private func handleOutbox(_ item: OutboxItem) {
         let key = "send-\(item.id.raw)"
         let subject = item.draft.subject.isEmpty ? "(No subject)" : item.draft.subject
+        Task { await refreshScheduled() }
         switch item.state {
+        case .scheduledLater:
+            // The "Scheduled for …" toast came from `sendLater`; nothing new to say.
+            outbox[item.id] = item
         case .scheduled, .sending:
             outbox[item.id] = item
             showToast(key: key, message: "Sending", detail: subject, tone: .working, lifetime: 20)
@@ -1198,6 +1223,8 @@ final class AppModel {
         case .setStarred(let v): v ? "star" : "unstar"
         case .setUnread(let v): v ? "mark as unread" : "mark as read"
         case .move: "move"
+        case .snooze: "snooze"
+        case .unsnooze: "move back to Inbox"
         case .addLabel: "add the label"
         case .removeLabel: "remove the label"
         case .markSpam: "report spam"

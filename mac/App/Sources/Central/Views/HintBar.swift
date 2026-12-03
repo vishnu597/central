@@ -31,6 +31,7 @@ struct HintBar: View {
 
     private var contextKey: String {
         if let prefix = model.pendingPrefix { return "prefix-\(prefix.serialized)" }
+        if model.schedulePicker != nil { return "picker" }
         if model.composer != nil { return "composer" }
         if model.paletteVisible { return "palette" }
         if model.searchFocused { return "search" }
@@ -58,8 +59,15 @@ struct HintBar: View {
                 .allSatisfy { Command(rawValue: $0.commandID)?.title.hasPrefix("Go to ") == true }
             return goes ? [("Go to", [], .chord)] + next : next
         }
+        if model.schedulePicker != nil {
+            return [("Choose", ["return"], .chord), ("Pick", ["1"], .chord), ("Close", ["esc"], .chord)]
+        }
+        if model.isScheduledScope && model.focusedPane != .sidebar && model.composer == nil {
+            return [("Next", ["j"], .chord), ("Edit", ["return"], .chord), ("Cancel send", ["#"], .chord), ("Commands", ["cmd", "k"], .chord)]
+        }
         if model.composer != nil {
-            return [("Send", ["cmd", "return"], .chord), ("Attach", ["shift", "cmd", "a"], .chord), ("Close and keep draft", ["esc"], .chord)]
+            return [("Send", ["cmd", "return"], .chord), ("Send later", ["shift", "cmd", "return"], .chord),
+                    ("Snippet", ["cmd", "j"], .chord), ("Attach", ["shift", "cmd", "a"], .chord), ("Close and keep draft", ["esc"], .chord)]
         }
         if model.paletteVisible {
             return [("Move", ["up", "down"], .chord), ("Run", ["return"], .chord), ("Close", ["esc"], .chord)]
@@ -80,7 +88,7 @@ struct HintBar: View {
             return [hint("Down", .next), hint("Up", .previous), ("Open list", ["return"], .chord),
                     hint("Next pane", .focusNextPane)].compactMap { $0 }
         case .list, .reader:
-            var h: [Hint?] = [hint("Next", .next), hint("Archive", .archive), hint("Reply", .reply),
+            var h: [Hint?] = [hint("Next", .next), hint("Archive", .archive), hint("Snooze", .snooze), hint("Reply", .reply),
                               hint("Star", .toggleStar), hint("Select", .toggleSelect), hint("Search", .search)]
             if model.canPerform(.loadImages) { h.insert(hint("Load images", .loadImages), at: 2) }
             if !model.undoStack.isEmpty { h.append(hint("Undo", .undo)) }

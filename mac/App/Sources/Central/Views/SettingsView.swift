@@ -11,6 +11,8 @@ struct SettingsView: View {
                 .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             ShortcutsSettingsView()
                 .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+            SnippetSettingsView()
+                .tabItem { Label("Snippets", systemImage: "text.quote") }
         }
         .frame(width: 700, height: 580)
     }

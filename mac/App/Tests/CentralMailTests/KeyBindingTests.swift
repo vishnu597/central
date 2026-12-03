@@ -83,7 +83,7 @@ import Testing
         #expect(!r.isPrefix(KeyStroke("e"), activeScopes: all))
         #expect(r.command(forMenu: "cmd+k") == "palette")
         let afterG = r.continuations(after: KeyStroke("g")).map(\.commandID)
-        #expect(afterG == ["goInbox", "goStarred", "goSent", "goDrafts", "goArchive"])
+        #expect(afterG == ["goInbox", "goStarred", "goSent", "goDrafts", "goArchive", "goSnoozed", "goScheduled"])
         #expect(r.continuations(after: KeyStroke("*")).map(\.commandID) == ["selectAll", "clearSelection"])
     }
 

@@ -98,6 +98,20 @@ final class KeyRouter {
             return false
         }
 
+        if model.schedulePicker != nil {
+            if isEscape { model.closeSchedulePicker(); return true }
+            if isReturn { model.schedulePickerChoose(); return true }
+            // The custom date field takes its own keys.
+            if model.schedulePicker?.isCustom == true { return false }
+            if isUp || event.charactersIgnoringModifiers == "k" { model.schedulePickerMove(-1); return true }
+            if isDown || event.charactersIgnoringModifiers == "j" { model.schedulePickerMove(1); return true }
+            if let ch = event.charactersIgnoringModifiers, let n = Int(ch), n >= 1, n <= (model.schedulePicker?.rowCount ?? 0) {
+                model.schedulePickerChoose(n - 1)
+                return true
+            }
+            return true
+        }
+
         if model.shortcutsVisible {
             let toggle = stroke.map { resolver.binding(Command.showShortcuts.bindingID, .key) == KeyBinding($0) } ?? false
             if isEscape || toggle { model.shortcutsVisible = false; return true }
@@ -105,6 +119,19 @@ final class KeyRouter {
         }
 
         if let composer = model.composer {
+            if composer.snippetPicker != nil {
+                let count = model.snippets.library.matching(composer.snippetPicker?.query ?? "").count
+                if isEscape { composer.closeSnippetPicker(); return true }
+                if isUp { composer.moveSnippetCursor(-1, count: count); return true }
+                if isDown { composer.moveSnippetCursor(1, count: count); return true }
+                if isReturn {
+                    let matches = model.snippets.library.matching(composer.snippetPicker?.query ?? "")
+                    let i = composer.snippetPicker?.index ?? 0
+                    if matches.indices.contains(i) { composer.insert(matches[i]) }
+                    return true
+                }
+                return false
+            }
             if composer.autocomplete.isVisible, flags.isDisjoint(with: [.command, .control, .option]) {
                 if isEscape { composer.autocomplete.clear(); return true }
                 if isUp { composer.autocomplete.move(-1); return true }
@@ -112,7 +139,12 @@ final class KeyRouter {
                 if isReturn || code == Key.tab { composer.acceptSuggestion(); return true }
             }
             if isEscape { model.closeComposer(); return true }
+            if isReturn && flags.contains(.command) && flags.contains(.shift) { model.openSendLaterPicker(composer); return true }
             if isReturn && flags.contains(.command) { composer.commitRecipients(); model.send(composer); return true }
+            if flags.contains(.command), event.charactersIgnoringModifiers == "j" {
+                composer.openSnippetPicker(target: window?.firstResponder as? NSTextView)
+                return true
+            }
             return false
         }
 
@@ -157,6 +189,16 @@ final class KeyRouter {
                   let command = Command(rawValue: id) else { return false }
             run(command)
             return true
+        }
+
+        // The Scheduled mailbox lists outbox messages, not conversations.
+        if model.isScheduledScope, model.focusedPane != .sidebar, model.pendingPrefix == nil {
+            // Follow the user's bindings for next / previous / open / trash.
+            let bound = resolver.command(forKey: KeyBinding(stroke), activeScopes: scopes).flatMap(Command.init(rawValue:))
+            if bound == .next || isDown { model.moveScheduledCursor(1); return true }
+            if bound == .previous || isUp { model.moveScheduledCursor(-1); return true }
+            if isReturn || bound == .open { if let id = model.scheduledCursorItem?.id { model.editScheduled(id) }; return true }
+            if bound == .trash || code == Key.delete { if let id = model.scheduledCursorItem?.id { model.cancelScheduled(id) }; return true }
         }
 
         if let prefix = model.pendingPrefix {

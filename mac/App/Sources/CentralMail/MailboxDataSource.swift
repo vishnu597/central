@@ -18,13 +18,13 @@ public enum MailEvent: Sendable {
     case conversationsChanged
     /// The account's credentials expired or were revoked. Its changes wait until it reconnects.
     case authenticationRequired(AccountID)
-    /// Accounts or their send-as identities changed (alias list refreshed, account removed).
-    case accountsChanged
     /// A saved draft's server copy changed state (saved locally → syncing → synced / failed).
     case draftSync(DraftID, DraftSyncState)
     /// A draft was changed (or deleted, `nil`) on another device. `keptBoth` means it was also
     /// edited here, so both versions were kept as separate drafts.
     case draftChangedElsewhere(DraftID, ComposeDraft?, keptBoth: Bool)
+    /// Accounts or their send-as identities changed (alias list refreshed, account removed).
+    case accountsChanged
 }
 
 /// Position after the last row of a page. Opaque to the UI.
@@ -103,6 +103,16 @@ public protocol MailboxDataSource: AnyObject, Sendable {
     /// can never produce a duplicate send.
     func send(_ draft: ComposeDraft) async
 
+    /// "Send later": hands a draft to the outbox to send at `date`. Idempotent per `DraftID`
+    /// like `send`. Local: it goes out only while Central is running, online and awake (or at
+    /// the next launch/wake after `date`).
+    func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws
+    /// Messages waiting for their "Send later" time, soonest first.
+    func scheduledSends() async -> [OutboxItem]
+    /// Takes a scheduled message back before it sends, returning it as an editable draft
+    /// (`nil` if it already left or isn't known).
+    func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft?
+
     func download(_ attachment: AttachmentID) -> AsyncThrowingStream<AttachmentDownload, any Error>
 
     /// Every address each account can send as (primary first), with signatures.
@@ -130,12 +140,6 @@ extension MailboxDataSource {
     }
 
     public func undo(_ operation: OperationID) async -> Bool { false }
-
-    public func sendIdentities() async -> [SendIdentity] {
-        await accounts().map { SendIdentity(accountID: $0.id, address: $0.emailAddress, displayName: $0.displayName, isPrimary: true) }
-    }
-    public func setSignature(_ signature: String?, account: AccountID, address: String) async {}
-    public func contactSuggestions(_ text: String, limit: Int) async -> [Person] { [] }
     public func resumeDraft(_ conversation: ConversationKey) async -> ComposeDraft? { nil }
     public func draftClosed(_ id: DraftID) async {}
 
@@ -150,6 +154,18 @@ extension MailboxDataSource {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    public func sendIdentities() async -> [SendIdentity] {
+        await accounts().map { SendIdentity(accountID: $0.id, address: $0.emailAddress, displayName: $0.displayName, isPrimary: true) }
+    }
+    public func setSignature(_ signature: String?, account: AccountID, address: String) async {}
+    public func contactSuggestions(_ text: String, limit: Int) async -> [Person] { [] }
+
+    public func scheduleSend(_ draft: ComposeDraft, at date: Date) async throws {
+        throw MailDataError.rejected("Send later isn't available here.")
+    }
+    public func scheduledSends() async -> [OutboxItem] { [] }
+    public func cancelScheduledSend(_ id: DraftID) async -> ComposeDraft? { nil }
 }
 
 /// Signs accounts in. Implemented by the live environment; absent on mock data.

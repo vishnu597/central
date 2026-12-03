@@ -92,7 +92,7 @@ public final class MailEnvironment: Sendable {
         self.coordinator = coordinator
         self.data = LiveMailboxDataSource(store: store, engine: engine, router: router, coordinator: coordinator,
                                           outboxDirectory: outboxFiles, indexer: indexer,
-                                          draftReconcileDelay: draftReconcileDelay)
+                                          draftReconcileDelay: draftReconcileDelay, clock: clock)
         self.outboxDirectory = outboxFiles
         self.auth = auth
         self.credentials = credentials
@@ -130,6 +130,7 @@ public final class MailEnvironment: Sendable {
             if let tokens = tokenClient(for: account.provider) { await startPush(for: account, tokens: tokens) }
         }
         await indexer?.schedule()
+        await data.startScheduling()
         await coordinator.syncAll()
         await coordinator.startPolling()
         // Aliases and signatures change rarely; refresh them once per launch, off the sync path.
@@ -209,8 +210,8 @@ public final class MailEnvironment: Sendable {
             aliases: profile.aliases, sortOrder: (existing.map(\.sortOrder).max() ?? -1) + 1))
         await register(provider)
         await coordinator.syncNow(account.id)
-        await refreshIdentities(provider)
         if let tokens = tokens ?? tokenClient(for: kind) { await startPush(for: account, tokens: tokens) }
+        await refreshIdentities(provider)
         return account
     }
 
