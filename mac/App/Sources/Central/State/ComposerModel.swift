@@ -15,16 +15,24 @@ final class ComposerModel: Identifiable {
     }
 
     let data: any MailboxDataSource
-    var draft: ComposeDraft { didSet { if draft != oldValue { scheduleSave() } } }
+    var draft: ComposeDraft { didSet { if draft != oldValue, !applyingRemote { scheduleSave() } } }
     var toText: String
     var ccText: String
+    var bccText: String
     var showCc: Bool
+    var showBcc: Bool
     var saveState: SaveState = .unsaved
+    /// The server copy (Gmail/Outlook Drafts). `nil` until the first save reports back.
+    var serverState: DraftSyncState?
     var problem: String?
+    /// Local autosave debounce. Every save is durable on this Mac before it's acknowledged;
+    /// the server copy follows in the background.
+    static let autosaveDelay: Duration = .seconds(1)
 
     nonisolated var id: DraftID { draftID }
     private let draftID: DraftID
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var applyingRemote = false
 
     init(draft: ComposeDraft, data: any MailboxDataSource) {
         self.draft = draft
@@ -32,7 +40,36 @@ final class ComposerModel: Identifiable {
         self.draftID = draft.id
         self.toText = draft.to.joined(separator: ", ")
         self.ccText = draft.cc.joined(separator: ", ")
-        self.showCc = !draft.cc.isEmpty
+        self.bccText = draft.bcc.joined(separator: ", ")
+        self.showCc = !draft.cc.isEmpty || !draft.bcc.isEmpty
+        self.showBcc = !draft.bcc.isEmpty
+    }
+
+    /// A reopened draft starts out saved.
+    convenience init(resuming draft: ComposeDraft, data: any MailboxDataSource) {
+        self.init(draft: draft, data: data)
+        saveState = .saved(.now)
+    }
+
+    /// Edits made here that aren't saved on this Mac yet.
+    var hasUnsavedEdits: Bool {
+        switch saveState {
+        case .unsaved, .saving, .failed: !draft.isEmpty
+        case .saved: false
+        }
+    }
+
+    /// Shows a newer version of this draft (edited on another device) without echoing it back.
+    func replaceContent(_ newer: ComposeDraft) {
+        applyingRemote = true
+        draft = newer
+        applyingRemote = false
+        toText = newer.to.joined(separator: ", ")
+        ccText = newer.cc.joined(separator: ", ")
+        bccText = newer.bcc.joined(separator: ", ")
+        showCc = showCc || !newer.cc.isEmpty || !newer.bcc.isEmpty
+        showBcc = showBcc || !newer.bcc.isEmpty
+        saveState = .saved(.now)
     }
 
     var title: String {
@@ -48,6 +85,7 @@ final class ComposerModel: Identifiable {
     func commitRecipients() {
         draft.to = Self.addresses(toText)
         draft.cc = Self.addresses(ccText)
+        draft.bcc = Self.addresses(bccText)
         if !draft.to.isEmpty { problem = nil }
     }
 
@@ -77,7 +115,7 @@ final class ComposerModel: Identifiable {
         saveTask?.cancel()
         saveState = .unsaved
         saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: Self.autosaveDelay)
             guard !Task.isCancelled else { return }
             await save()
         }
@@ -89,6 +127,16 @@ final class ComposerModel: Identifiable {
     }
 
     func cancelAutosave() { saveTask?.cancel() }
+
+    /// Closing the composer: save what's there, then let the data source know it's closed.
+    func finish() {
+        saveTask?.cancel()
+        let id = draftID, data = data
+        Task {
+            await save()
+            await data.draftClosed(id)
+        }
+    }
 
     private func save() async {
         guard !draft.isEmpty else { return }

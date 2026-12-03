@@ -7,7 +7,7 @@ struct ComposerView: View {
     @Bindable var composer: ComposerModel
     @FocusState private var field: Field?
 
-    enum Field: Hashable { case to, cc, subject, body }
+    enum Field: Hashable { case to, cc, bcc, subject, body }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +22,16 @@ struct ComposerView: View {
                 }
             }
             if composer.showCc {
-                fieldRow("Cc", text: $composer.ccText, field: .cc) { EmptyView() }
+                fieldRow("Cc", text: $composer.ccText, field: .cc) {
+                    if !composer.showBcc {
+                        Button("Bcc") { composer.showBcc = true; field = .bcc }
+                            .buttonStyle(.central(.quiet, size: .small))
+                            .foregroundStyle(Palette.inkSecondary)
+                    }
+                }
+            }
+            if composer.showBcc {
+                fieldRow("Bcc", text: $composer.bccText, field: .bcc) { EmptyView() }
             }
             subjectRow
             TextEditor(text: $composer.draft.body)
@@ -44,10 +53,11 @@ struct ComposerView: View {
         .raisedSurface(radius: Radius.l)
         .onAppear { field = composer.draft.to.isEmpty ? .to : .body }
         .onChange(of: field) { old, _ in
-            if old == .to || old == .cc { composer.commitRecipients() }
+            if old == .to || old == .cc || old == .bcc { composer.commitRecipients() }
         }
         .onChange(of: composer.toText) { _, _ in composer.commitRecipients() }
         .onChange(of: composer.ccText) { _, _ in composer.commitRecipients() }
+        .onChange(of: composer.bccText) { _, _ in composer.commitRecipients() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(composer.title)
     }
@@ -58,7 +68,7 @@ struct ComposerView: View {
                 .font(TypeScale.title)
                 .foregroundStyle(Palette.ink)
             Spacer()
-            SaveIndicator(state: composer.saveState)
+            SaveIndicator(state: composer.saveState, server: composer.serverState)
             IconButton(.close, label: "Close and keep draft", shortcut: ["esc"]) { model.closeComposer() }
         }
         .padding(.leading, Space.l)
@@ -195,6 +205,8 @@ struct ComposerView: View {
 
 private struct SaveIndicator: View {
     let state: ComposerModel.SaveState
+    /// The server copy; shown once the local save is done.
+    var server: DraftSyncState?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -205,8 +217,17 @@ private struct SaveIndicator: View {
                 PendingGlyph(size: 9)
                 Text("Saving").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
             case .saved(let date):
-                Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
-                Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                switch server {
+                case .failed:
+                    Icon(.failed, size: 10).foregroundStyle(Palette.brick)
+                    Text("Saved on this Mac — not synced").font(TypeScale.mono).foregroundStyle(Palette.brick)
+                case .savedLocally, .syncing:
+                    PendingGlyph(size: 9)
+                    Text("Saved on this Mac \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                case .synced, nil:
+                    Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
+                    Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                }
             case .failed:
                 Icon(.failed, size: 10).foregroundStyle(Palette.brick)
                 Text("Not saved — still on this Mac").font(TypeScale.mono).foregroundStyle(Palette.brick)
