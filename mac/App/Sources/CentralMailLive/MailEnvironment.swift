@@ -88,10 +88,18 @@ public final class MailEnvironment: Sendable {
 
     /// Starts the engine and incoming sync for every account whose provider is configured.
     public func start() async {
-        try? await engine.start()
+        // Register providers before the engine starts: its launch recovery drains the queue
+        // and outbox at once, and an account with no provider yet reads as
+        // `authenticationRequired`, which suspended that account's sends and mailbox actions
+        // for the rest of the session.
+        var accounts: [Account] = []
         for account in (try? await store.accounts()) ?? [] {
             guard let provider = try? makeProvider(for: account.provider, accountID: account.id) else { continue }
             await register(provider)
+            accounts.append(account)
+        }
+        try? await engine.start()
+        for account in accounts {
             if let tokens = tokenClient(for: account.provider) { await startPush(for: account, tokens: tokens) }
         }
         await coordinator.syncAll()
