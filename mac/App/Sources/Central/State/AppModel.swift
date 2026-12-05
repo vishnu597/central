@@ -694,6 +694,7 @@ final class AppModel {
             }
         case .toggleSidebar: withMotion(.settle) { sidebarVisible.toggle() }
         case .showShortcuts: shortcutsVisible.toggle()
+        case .addAccount: showAddAccount()
         case .devToggleOffline:
             let next = !isOnline
             Task { await mock?.setOnline(next) }
@@ -1019,6 +1020,11 @@ final class AppModel {
         if error is CancellationError { return true }
         let ns = error as NSError
         return ns.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && ns.code == 1
+    }
+
+    /// Shows the connect screen over the inbox so another Gmail or Outlook account can be added.
+    func showAddAccount() {
+        withMotion(.present) { onboardingVisible = true }
     }
 
     func finishOnboarding() {

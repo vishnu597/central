@@ -99,10 +99,11 @@ public struct OutlookMailProvider: MailProvider {
                         let phase: SyncPhase = page.phase == .incremental ? .incremental
                             : (isInbox && isFirst && checkpoint == nil ? .initial : .backfill)
                         let encoded = String(decoding: try JSONEncoder().encode(page.checkpoint), as: UTF8.self)
+                        let (upserts, gone) = try await Self.completingPartialChanges(page.upserts, graph: graph)
                         try await receive(.batch(SyncBatch(
                             phase: phase, scope: folderID,
-                            upserts: page.upserts.map { Self.remoteMessage($0, folderID: folderID) },
-                            removedFromScope: page.removedIDs,
+                            upserts: upserts.map { Self.remoteMessage($0, folderID: folderID) },
+                            removedFromScope: page.removedIDs + gone,
                             cursor: SyncCursor(scope: folderID, kind: .graphDeltaLink, value: encoded),
                             processed: page.processedCount)))
                         if page.phase == .initial && page.isComplete {
@@ -112,6 +113,25 @@ public struct OutlookMailProvider: MailProvider {
                 }
             }
         }
+    }
+
+    /// Graph's message delta sometimes reports an update as just the message ID and the changed
+    /// properties (seen live on Outlook.com: `isRead` alone after reading a message). Mapping that
+    /// as-is overwrites the stored message with a blank one ("(no subject)", no sender, dated now),
+    /// so fetch the whole message for any change that lacks its identifying summary fields.
+    static func completingPartialChanges(_ messages: [GraphMessage], graph: any GraphMailAPI) async throws
+        -> (complete: [GraphMessage], gone: [String]) {
+        var complete: [GraphMessage] = [], gone: [String] = []
+        for message in messages {
+            guard isPartial(message) else { complete.append(message); continue }
+            do { complete.append(try await graph.message(id: message.id, format: .html)) }
+            catch let error as GraphHTTPError where error.status == 404 { gone.append(message.id) }
+        }
+        return (complete, gone)
+    }
+
+    static func isPartial(_ message: GraphMessage) -> Bool {
+        message.receivedDateTime == nil && message.sentDateTime == nil && message.conversationId == nil
     }
 
     public func message(providerMessageID: String) async throws -> RemoteMessage {
@@ -143,10 +163,10 @@ public struct OutlookMailProvider: MailProvider {
             inReplyTo: header("In-Reply-To", in: message),
             references: header("References", in: message).map { $0.split(whereSeparator: \.isWhitespace).map(String.init) } ?? [],
             from: (message.from ?? message.sender)?.emailAddress,
-            to: message.toRecipients?.map(\.emailAddress) ?? [],
-            cc: message.ccRecipients?.map(\.emailAddress) ?? [],
-            bcc: message.bccRecipients?.map(\.emailAddress) ?? [],
-            replyTo: message.replyTo?.map(\.emailAddress) ?? [],
+            to: message.toRecipients?.map(\.emailAddress).filter { !$0.address.isEmpty } ?? [],
+            cc: message.ccRecipients?.map(\.emailAddress).filter { !$0.address.isEmpty } ?? [],
+            bcc: message.bccRecipients?.map(\.emailAddress).filter { !$0.address.isEmpty } ?? [],
+            replyTo: message.replyTo?.map(\.emailAddress).filter { !$0.address.isEmpty } ?? [],
             subject: message.subject ?? "",
             snippet: message.bodyPreview ?? "",
             bodyText: text,
@@ -187,11 +207,18 @@ public struct OutlookMailProvider: MailProvider {
 
     func allMessages(in conversation: ConversationID) async throws -> [GraphMessage] {
         var messages: [GraphMessage] = [], next: URL?
-        repeat {
-            let page = try await graph.conversation(id: conversation.rawValue, continuation: next, pageSize: 100)
-            messages += page.value
-            next = page.nextLink
-        } while next != nil && messages.count < 2_000
+        do {
+            repeat {
+                let page = try await graph.conversation(id: conversation.rawValue, continuation: next, pageSize: 100)
+                messages += page.value
+                next = page.nextLink
+            } while next != nil && messages.count < 2_000
+        } catch let error as GraphHTTPError where error.status == 400 && messages.isEmpty {
+            // Items Graph returns without a conversationId (some system and meeting items) are
+            // stored under their message ID instead (see `providerThreadId`). That isn't a valid
+            // conversationId, so Graph rejects the filter: treat the ID as the lone message.
+            return [try await graph.message(id: conversation.rawValue, format: .text)]
+        }
         return messages
     }
 

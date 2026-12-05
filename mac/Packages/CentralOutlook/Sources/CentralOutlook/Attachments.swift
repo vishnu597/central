@@ -52,10 +52,24 @@ public struct UploadReceipt: Sendable, Equatable {
 extension GraphMailProvider {
     public func attachments(messageID: String) async throws -> [GraphAttachment] {
         let path = "me/messages/\(GraphTransport.segment(messageID))/attachments"
+        do {
+            return try await attachmentPages(path: path, select: Self.attachmentSelect)
+        } catch let error as GraphHTTPError where error.status == 400 {
+            // `contentId` lives on fileAttachment, not the base attachment type, and Graph rejects
+            // `$select` paths it can't resolve. Without `$select` the list still carries every
+            // property (contentBytes included), so it's heavier but always accepted.
+            return try await attachmentPages(path: path, select: nil)
+        }
+    }
+
+    /// Base attachment fields plus the derived `contentId`, addressed by type cast so Graph can resolve it.
+    static let attachmentSelect = "id,name,contentType,size,isInline,microsoft.graph.fileAttachment/contentId"
+
+    private func attachmentPages(path: String, select: String?) async throws -> [GraphAttachment] {
         var result: [GraphAttachment] = []; var next: URL?; var seen = Set<URL>()
         repeat {
             let page = try await get(GraphPage<GraphAttachment>.self, path: path,
-                query: [.init(name: "$select", value: "id,name,contentType,size,isInline,contentId")], continuation: next)
+                query: select.map { [.init(name: "$select", value: $0)] } ?? [], continuation: next)
             result += page.value; next = page.nextLink
             if let next, !seen.insert(next).inserted { throw OutlookError.invalidResponse("Attachment paging loop") }
         } while next != nil

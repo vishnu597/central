@@ -288,12 +288,14 @@ final class ShortcutRecorder {
 /// Connected accounts: status, reconnect, remove, and the signature for each send-as address.
 private struct AccountsSettings: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if model.accounts.isEmpty {
             VStack(spacing: Space.s) {
                 Text("No accounts connected").font(TypeScale.bodyStrong).foregroundStyle(Palette.ink)
                 Text("Add Gmail or Outlook from the main window.").font(TypeScale.callout).foregroundStyle(Palette.inkSecondary)
+                addButton
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -302,9 +304,20 @@ private struct AccountsSettings: View {
                     ForEach(model.accounts) { account in
                         AccountSettingsCard(account: account)
                     }
+                    addButton
                 }
                 .padding(Space.l)
             }
+        }
+    }
+}
+
+extension AccountsSettings {
+    /// Opens the connect screen in the main window, where the browser sign-in is anchored.
+    private var addButton: some View {
+        Button("Add Account…") {
+            model.showAddAccount()
+            openWindow(id: "main")
         }
     }
 }

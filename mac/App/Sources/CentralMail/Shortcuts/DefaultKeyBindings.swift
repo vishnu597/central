@@ -45,6 +45,8 @@ public enum DefaultKeyBindings {
         .init("toggleFocusMode", menu: "opt+cmd+return"),
         .init("toggleSidebar", menu: "ctrl+cmd+s"),
         .init("showShortcuts", key: "?", menu: "cmd+?"),
+        // Accounts
+        .init("addAccount"),
         // Developer
         .init("devToggleOffline"),
         .init("devFailNextAction"),

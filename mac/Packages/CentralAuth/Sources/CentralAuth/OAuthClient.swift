@@ -1,5 +1,6 @@
 import CentralCore
 import Foundation
+import os
 
 public actor OAuthClient: AccessTokenProvider {
     private let configuration: OAuthConfiguration
@@ -40,14 +41,22 @@ public actor OAuthClient: AccessTokenProvider {
         try Task.checkCancellation()
         guard let returned = URLComponents(url: callback, resolvingAgainstBaseURL: false),
               returned.scheme?.lowercased() == configuration.redirectURI.scheme?.lowercased(),
-              returned.host == configuration.redirectURI.host, returned.port == configuration.redirectURI.port,
-              returned.path == configuration.redirectURI.path, returned.fragment == nil else { throw OAuthError.invalidCallback }
+              returned.host?.lowercased() == configuration.redirectURI.host?.lowercased(),
+              returned.port == configuration.redirectURI.port,
+              Self.normalizedPath(returned.path) == Self.normalizedPath(configuration.redirectURI.path),
+              returned.fragment == nil else {
+            Self.logRejectedCallback(callback)
+            throw OAuthError.invalidCallback
+        }
         let query = returned.queryItems ?? []
         guard query.filter({ $0.name == "state" }).count == 1,
               query.first(where: { $0.name == "state" })?.value == state else { throw OAuthError.stateMismatch }
         if let error = query.first(where: { $0.name == "error" })?.value { throw OAuthError.authorizationDenied(error) }
         guard query.filter({ $0.name == "code" }).count == 1,
-              let code = query.first(where: { $0.name == "code" })?.value, !code.isEmpty else { throw OAuthError.invalidCallback }
+              let code = query.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            Self.logRejectedCallback(callback)
+            throw OAuthError.invalidCallback
+        }
         let credential = try await requestToken(["grant_type": "authorization_code", "code": code,
                                                  "redirect_uri": configuration.redirectURI.absoluteString,
                                                  "code_verifier": pkce.verifier], previous: nil, accountID: accountID)
@@ -173,3 +182,23 @@ private struct TokenResponse: Decodable {
     let scope: String?
 }
 private struct TokenFailure: Decodable { let error: String }
+
+extension OAuthClient {
+    private static let log = Logger(subsystem: "studio.central.mac", category: "auth")
+
+    /// `msauth.app://auth` and `msauth.app://auth/` name the same redirect; providers differ on which they send back.
+    static func normalizedPath(_ path: String) -> String { path == "/" ? "" : path }
+
+    /// Logs the shape of a rejected callback (never the code or state values) so a failed sign-in can be diagnosed.
+    static func logRejectedCallback(_ url: URL) {
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let names = (parts?.queryItems ?? []).map(\.name).joined(separator: ",")
+        let fragmentNames = parts?.fragment.map { fragment in
+            fragment.split(separator: "&").map { String($0.split(separator: "=").first ?? "") }.joined(separator: ",")
+        } ?? "-"
+        log.error("""
+            rejected OAuth callback scheme=\(parts?.scheme ?? "-", privacy: .public) host=\(parts?.host ?? "-", privacy: .public) \
+            path=\(parts?.path ?? "-", privacy: .public) query=\(names, privacy: .public) fragment=\(fragmentNames, privacy: .public)
+            """)
+    }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct GraphHTTPError: Error, Sendable, Equatable {
     public let status: Int
@@ -164,6 +165,7 @@ struct GraphTransport: Sendable {
                 refreshed = true; rejectedToken = token ?? ""; continue
             }
             let error = Self.error(http, data: errorData)
+            Self.log.error("Graph \(method, privacy: .public) \(url.path, privacy: .public) -> HTTP \(http.statusCode) \(error.code ?? "-", privacy: .public): \(error.message ?? "-", privacy: .public) attempt \(attempt)")
             if safety == .idempotent && error.isThrottled && attempt < retry.maximumRetries {
                 try await retry.sleep(retry.delay(attempt: attempt, retryAfter: error.retryAfter))
                 attempt += 1; continue
@@ -171,6 +173,7 @@ struct GraphTransport: Sendable {
             throw error
         }
     }
+    private static let log = Logger(subsystem: "studio.central.mac", category: "outlook")
     private static func error(_ response: HTTPURLResponse, data: Data?) -> GraphHTTPError {
         let json = data.flatMap { try? Wire.decoder().decode(JSONValue.self, from: $0) }
         return GraphHTTPError(status: response.statusCode, code: json?["error"]?["code"]?.string,
