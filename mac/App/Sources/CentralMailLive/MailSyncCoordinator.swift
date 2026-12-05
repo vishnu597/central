@@ -172,6 +172,9 @@ public actor MailSyncCoordinator {
                 notBefore[account] = nil
             } catch {
                 let mapped = MailProviderError.classify(error)
+                if !(error is CancellationError) {
+                    Self.log.error("sync pass for \(account.rawValue, privacy: .public) failed after \(String(describing: ContinuousClock.now - started), privacy: .public): \(String(describing: error), privacy: .public)")
+                }
                 if case .transient(_, let retryAfter?) = mapped { notBefore[account] = now().addingTimeInterval(retryAfter) }
                 if mapped == .authenticationRequired {
                     needsReauthentication.insert(account)

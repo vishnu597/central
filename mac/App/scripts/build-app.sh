@@ -27,8 +27,12 @@ rm -rf "$ICONSET"
 swift scripts/make-icon.swift "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
-echo "▸ Signing (ad hoc)"
-codesign --force --deep --sign - "$APP" >/dev/null
+# Ad hoc by default. Set CENTRAL_SIGN_IDENTITY to a local signing identity (for example
+# "Apple Development: …" from `security find-identity -v -p codesigning`) so each rebuild keeps
+# the same code identity and macOS stops asking for keychain access to the saved sign-ins.
+IDENTITY="${CENTRAL_SIGN_IDENTITY:--}"
+echo "▸ Signing (${IDENTITY/#-/ad hoc})"
+codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null
 
 echo "✓ $APP"
 if [[ "$OPEN" == "--open" ]]; then open "$APP"; fi

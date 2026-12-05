@@ -18,6 +18,8 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
     case goSnoozed, goScheduled
     // Reader
     case loadImages, toggleFocusMode, toggleSidebar, showShortcuts
+    // Accounts
+    case addAccount
     // Developer (mock data source)
     case devToggleOffline, devFailNextAction, devFailNextSend, devDeliverMail, devShowOnboarding
 
@@ -70,6 +72,7 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
         case .toggleFocusMode: "Focused reading"
         case .toggleSidebar: "Show or hide sidebar"
         case .showShortcuts: "Keyboard shortcuts"
+        case .addAccount: "Add account…"
         case .devToggleOffline: "Simulate offline"
         case .devFailNextAction: "Fail next mailbox change"
         case .devFailNextSend: "Fail next send"
@@ -112,6 +115,7 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
         case .toggleFocusMode: .focus
         case .toggleSidebar: .sidebar
         case .showShortcuts: .keyboard
+        case .addAccount: .person
         case .devToggleOffline: .offline
         case .devFailNextAction, .devFailNextSend: .warning
         case .devDeliverMail: .inbox
@@ -126,7 +130,7 @@ enum Command: String, CaseIterable, Identifiable, Sendable {
              .snooze, .unsnooze: .triage
         case .next, .previous, .open, .back, .search, .palette, .focusNextPane, .focusPreviousPane,
              .goInbox, .goStarred, .goSent, .goDrafts, .goArchive, .goSnoozed, .goScheduled: .navigate
-        case .loadImages, .toggleFocusMode, .toggleSidebar, .showShortcuts: .view
+        case .loadImages, .toggleFocusMode, .toggleSidebar, .showShortcuts, .addAccount: .view
         case .devToggleOffline, .devFailNextAction, .devFailNextSend, .devDeliverMail, .devShowOnboarding: .developer
         }
     }

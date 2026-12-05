@@ -33,6 +33,18 @@ public struct GraphCategory: Codable, Sendable, Equatable, Identifiable {
 public struct GraphRecipient: Codable, Sendable, Equatable {
     public var emailAddress: EmailAddress
     public init(_ address: String, name: String? = nil) { emailAddress = .init(address: address, name: name) }
+
+    /// Graph omits `address` for some recipients (seen live in Junk Email: a To entry with only a
+    /// display name). One such recipient must not fail the whole delta page, so decode it as an
+    /// empty address and let the mapping drop or display it.
+    public init(from decoder: any Decoder) throws {
+        let outer = try decoder.container(keyedBy: CodingKeys.self)
+        let inner = try outer.nestedContainer(keyedBy: AddressKeys.self, forKey: .emailAddress)
+        emailAddress = .init(address: try inner.decodeIfPresent(String.self, forKey: .address) ?? "",
+                             name: try inner.decodeIfPresent(String.self, forKey: .name))
+    }
+    enum CodingKeys: String, CodingKey { case emailAddress }
+    enum AddressKeys: String, CodingKey { case address, name }
 }
 
 public enum BodyFormat: String, Codable, Sendable { case html, text }

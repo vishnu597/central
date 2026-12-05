@@ -55,7 +55,7 @@ struct OnboardingView: View {
                     .keyboardShortcut(.return, modifiers: [])
                     .disabled(connected.isEmpty && model.accounts.isEmpty)
                     Text(connected.isEmpty
-                         ? "You sign in with your browser, so Central never sees your password. Add more accounts later from the sidebar."
+                         ? "You sign in with your browser, so Central never sees your password. Add more accounts later with File → Add account…"
                          : "Your recent mail is ready. Older mail keeps syncing in the background, and search picks it up as it lands.")
                         .font(TypeScale.caption)
                         .foregroundStyle(Palette.inkTertiary)
