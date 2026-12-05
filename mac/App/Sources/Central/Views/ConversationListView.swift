@@ -26,36 +26,34 @@ struct ConversationListView: View {
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
-                Text(model.scopeSubtitle)
-                    .font(TypeScale.caption)
-                    .foregroundStyle(Palette.inkTertiary)
-                    .lineLimit(1)
+                if let subtitle = model.scopeSubtitle {
+                    Text(subtitle)
+                        .font(TypeScale.caption)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: Space.s)
-                Text(countLine)
-                    .font(TypeScale.mono)
-                    .foregroundStyle(Palette.inkTertiary)
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
+                if let resultCount {
+                    Text(resultCount)
+                        .font(TypeScale.mono)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                }
             }
             SearchField()
         }
-        .padding(.leading, model.sidebarVisible ? Space.l : Metrics.trafficLightsWidth + Space.s)
+        .padding(.leading, model.sidebarVisible ? Space.l : Metrics.windowControlsWidth)
         .padding(.trailing, Space.l)
         .padding(.top, 15)
         .padding(.bottom, Space.m)
     }
 
-    private var countLine: String {
-        if model.isSearching {
-            guard let results = model.searchResults else { return "…" }
-            let ms = model.searchElapsed.map { d -> String in
-                let v = Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000
-                return " · \(Int(v.rounded())) ms"
-            } ?? ""
-            return "\(Formatting.count(results.count)) found\(ms)"
-        }
-        let unread = model.unreadCount(model.scope)
-        return unread > 0 ? "\(Formatting.count(unread)) unread" : Formatting.count(model.conversations.count)
+    /// Only search gets a count: the sidebar already shows each mailbox's unread number.
+    private var resultCount: String? {
+        guard model.isSearching else { return nil }
+        guard let results = model.searchResults else { return "…" }
+        return "\(Formatting.count(results.count)) found"
     }
 
     @ViewBuilder private var list: some View {
@@ -73,7 +71,6 @@ struct ConversationListView: View {
                             isBulk: model.bulk.contains(c.id),
                             bulkMode: !model.bulk.isEmpty,
                             badge: model.badges[c.id],
-                            accountHue: model.isUnifiedScope ? model.account(c.accountID)?.hue : nil,
                             me: model.account(c.accountID)?.emailAddress
                         )
                         .id(c.id)
@@ -126,7 +123,6 @@ struct ConversationRow: View {
     let isBulk: Bool
     let bulkMode: Bool
     let badge: OperationBadgeState?
-    let accountHue: Int?
     let me: String?
     @State private var hovering = false
 
@@ -153,9 +149,6 @@ struct ConversationRow: View {
                     }
                     if c.isStarred {
                         Icon(.starFilled, size: 10).foregroundStyle(Palette.marigold)
-                    }
-                    if let accountHue {
-                        Circle().fill(Palette.hue(accountHue)).frame(width: 5, height: 5)
                     }
                     if let until = c.snoozedUntil {
                         Icon(.snoozed, size: 10).foregroundStyle(Palette.marigoldInk)
@@ -287,11 +280,9 @@ private struct BulkBar: View {
                 .foregroundStyle(Palette.marigoldInk)
                 .contentTransition(.numericText())
             Spacer(minLength: 0)
-            IconButton(.archive, label: "Archive", shortcut: model.shortcuts.tokens(.archive)) { model.perform(.archive) }
-            IconButton(.trash, label: "Move to trash", shortcut: model.shortcuts.tokens(.trash)) { model.perform(.trash) }
-            IconButton(.starred, label: "Star", shortcut: model.shortcuts.tokens(.toggleStar)) { model.perform(.toggleStar) }
-            IconButton(.markRead, label: "Mark as read or unread", shortcut: model.shortcuts.tokens(.toggleUnread)) { model.perform(.toggleUnread) }
-            IconButton(.close, label: "Clear selection", shortcut: model.shortcuts.tokens(.clearSelection)) { model.perform(.clearSelection) }
+            Button("Clear") { model.perform(.clearSelection) }
+                .buttonStyle(.central(.quiet, size: .small))
+                .help("Clear selection  " + model.shortcuts.tokens(.clearSelection).map(Keycap.display).joined(separator: " "))
         }
         .padding(.leading, Space.l)
         .padding(.trailing, Space.s)

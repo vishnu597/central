@@ -330,7 +330,6 @@ private struct AccountSettingsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             HStack(spacing: Space.s) {
-                Circle().fill(Palette.hue(account.hue)).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Space.s) {
                         Text(account.displayName.isEmpty ? account.emailAddress : account.displayName)

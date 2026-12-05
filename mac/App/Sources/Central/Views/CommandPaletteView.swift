@@ -16,14 +16,13 @@ struct CommandPaletteView: View {
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
                 HStack(spacing: Space.m) {
-                    Icon(.command, size: 13).foregroundStyle(Palette.marigoldInk)
+                    Icon(.search, size: 13).foregroundStyle(Palette.inkTertiary)
                     TextField("", text: $model.paletteQuery, prompt: Text("Type a command or a mailbox").foregroundStyle(Palette.inkTertiary))
                         .textFieldStyle(.plain)
                         .font(.system(size: 16))
                         .foregroundStyle(Palette.ink)
                         .focused($focused)
                         .accessibilityLabel("Command")
-                    Keycap("esc")
                 }
                 .padding(.horizontal, Space.l)
                 .frame(height: 52)
@@ -50,19 +49,6 @@ struct CommandPaletteView: View {
                         .onChange(of: model.paletteIndex) { _, i in proxy.scrollTo(i) }
                     }
                 }
-                HStack(spacing: Space.l) {
-                    ShortcutHint("Move", keys: ["up", "down"])
-                    ShortcutHint("Run", keys: ["return"])
-                    ShortcutHint("Close", keys: ["esc"])
-                    Spacer()
-                    Text("Every action here is also in the menu bar")
-                        .font(TypeScale.caption)
-                        .foregroundStyle(Palette.inkTertiary)
-                }
-                .padding(.horizontal, Space.l)
-                .frame(height: 34)
-                .background(Palette.sunken.opacity(0.5))
-                .topRule()
             }
             .frame(width: 600)
             .fixedSize(horizontal: false, vertical: true)

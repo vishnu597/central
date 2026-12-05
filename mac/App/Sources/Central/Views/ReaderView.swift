@@ -27,8 +27,7 @@ struct ReaderView: View {
             Color.clear
         } else {
             EmptyState(title: "Nothing open",
-                       message: "Choose a conversation, or move through the list with J and K.",
-                       hints: [("Next conversation", model.shortcuts.tokens(.next)), ("Search", model.shortcuts.tokens(.search)), ("Commands", model.shortcuts.tokens(.palette))].filter { !$0.1.isEmpty })
+                       message: "Choose a conversation, or move through the list with J and K.")
         }
     }
 }
@@ -38,33 +37,27 @@ private struct ReaderToolbar: View {
 
     var body: some View {
         HStack(spacing: Space.xxs) {
-            if model.focusMode || !model.sidebarVisible {
-                Spacer().frame(width: Metrics.trafficLightsWidth - Space.s)
-            }
             if model.focusMode {
-                IconButton(.unfocus, label: "Back to list", shortcut: ["esc"]) { model.perform(.back) }
-            } else {
-                IconButton(.focus, label: "Focused reading", shortcut: ["return"]) { model.perform(.open) }
-                    .disabled(model.cursorID == nil)
-                if !model.sidebarVisible {
-                    IconButton(.sidebar, label: "Show sidebar", shortcut: ["ctrl", "cmd", "s"]) { model.perform(.toggleSidebar) }
-                }
+                // Sits where the sidebar toggle is in the three-pane layout.
+                Spacer().frame(width: Metrics.trafficLightsWidth - Space.s)
+                IconButton(.unfocus, label: "Back to list", shortcut: model.shortcuts.tokens(.back)) { model.perform(.back) }
             }
             Spacer(minLength: Space.s)
+            // Groups are separated by space alone: triage, respond, create.
             group {
                 tool(.archive)
                 tool(.trash)
                 tool(.toggleStar, active: model.targetsAreStarred, icon: model.targetsAreStarred ? .starFilled : .starred)
                 tool(.toggleUnread, icon: model.targetsAreUnread ? .markRead : .markUnread)
             }
-            Rectangle().fill(Palette.rule).frame(width: 1, height: 16).padding(.horizontal, Space.xs)
             group {
                 tool(.reply)
                 tool(.replyAll)
                 tool(.forward)
             }
-            Rectangle().fill(Palette.rule).frame(width: 1, height: 16).padding(.horizontal, Space.xs)
+            .padding(.leading, Space.m)
             IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
+                .padding(.leading, Space.m)
         }
         .padding(.horizontal, Space.s)
         .frame(height: Metrics.paneHeaderHeight)
@@ -89,7 +82,6 @@ private struct ConversationReader: View {
 
     var body: some View {
         let s = detail.summary
-        let account = model.account(s.accountID)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: Space.m) {
@@ -100,23 +92,16 @@ private struct ConversationReader: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: Space.s) {
-                        if let account {
-                            HStack(spacing: 5) {
-                                Circle().fill(Palette.hue(account.hue)).frame(width: 6, height: 6)
-                                Text(account.displayName).font(TypeScale.caption).foregroundStyle(Palette.inkSecondary)
-                            }
-                        }
-                        ForEach(s.labelIDs, id: \.self) { id in
-                            if let mb = model.mailbox(s.accountID, id) {
+                    let labels = s.labelIDs.compactMap { model.mailbox(s.accountID, $0) }
+                    let badge = model.badges[s.id]
+                    if !labels.isEmpty || badge != nil {
+                        HStack(spacing: Space.s) {
+                            ForEach(labels) { mb in
                                 LabelPill(mb.name, hue: mb.hue ?? 7)
                             }
-                        }
-                        if s.messageCount > 1 {
-                            Text("\(s.messageCount) messages").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
-                        }
-                        if let badge = model.badges[s.id] {
-                            OperationBadge(badge, compact: false)
+                            if let badge {
+                                OperationBadge(badge, compact: false)
+                            }
                         }
                     }
                 }
@@ -275,13 +260,9 @@ private struct RemoteContentNotice: View {
                 .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(2)
             Spacer(minLength: Space.s)
-            Button { model.loadImages() } label: {
-                HStack(spacing: 5) {
-                    Text("Load images")
-                    KeyCombo(model.shortcuts.tokens(.loadImages), style: model.shortcuts.style(.loadImages))
-                }
-            }
-            .buttonStyle(.central(.secondary, size: .small))
+            Button("Load images") { model.loadImages() }
+                .buttonStyle(.central(.secondary, size: .small))
+                .help("Load images  " + model.shortcuts.tokens(.loadImages).map(Keycap.display).joined(separator: " "))
         }
         .padding(.leading, Space.m)
         .padding(.trailing, Space.xs)
@@ -370,49 +351,37 @@ private struct AttachmentTile: View {
 /// The reply affordance at the end of a thread. Clicking it is the same as R.
 private struct QuickReply: View {
     @Environment(AppModel.self) private var model
-    @State private var hovering = false
 
     private static let actions: [(title: String, command: Command)] = [
         ("Reply", .reply), ("Reply all", .replyAll), ("Forward", .forward),
     ]
 
-    /// How much each button shows; the widest layout that fits wins, so labels never wrap
-    /// mid-word in a narrow reader (the default three-pane window leaves it ~370 pt).
-    private enum Density { case full, titles, compact }
-
     var body: some View {
+        // Icons and titles; in a narrow reader, icons alone. Shortcuts live in the tooltips.
         ViewThatFits(in: .horizontal) {
-            row(.full)
-            row(.titles)
-            row(.compact)
+            row(titled: true)
+            row(titled: false)
         }
         .padding(.leading, 32 + Space.m)
     }
 
-    private func row(_ density: Density) -> some View {
-        HStack(spacing: density == .compact ? Space.xs : Space.s) {
-            ForEach(Self.actions, id: \.title) { replyButton($0.title, $0.command, density) }
+    private func row(titled: Bool) -> some View {
+        HStack(spacing: Space.s) {
+            ForEach(Self.actions, id: \.title) { action in
+                let keys = model.shortcuts.tokens(action.command)
+                Button { model.perform(action.command) } label: {
+                    HStack(spacing: 6) {
+                        Icon(action.command.icon, size: 11)
+                        if titled { Text(action.title).lineLimit(1) }
+                    }
+                    .fixedSize()
+                }
+                .buttonStyle(.central(.secondary))
+                .help(keys.isEmpty ? action.title : "\(action.title)  \(keys.map(Keycap.display).joined(separator: " "))")
+                .accessibilityLabel(action.title)
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func replyButton(_ title: String, _ command: Command, _ density: Density) -> some View {
-        let keys = model.shortcuts.tokens(command)
-        return Button { model.perform(command) } label: {
-            HStack(spacing: 6) {
-                Icon(command.icon, size: 11)
-                if density != .compact {
-                    Text(title).lineLimit(1)
-                }
-                if density != .titles, !keys.isEmpty {
-                    KeyCombo(keys, style: model.shortcuts.style(command))
-                }
-            }
-            .fixedSize()
-        }
-        .buttonStyle(.central(.secondary))
-        .help(title)
-        .accessibilityLabel(title)
     }
 }
 
@@ -420,19 +389,14 @@ private struct BulkSummary: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(spacing: Space.l) {
+        VStack(spacing: Space.s) {
             Text("\(model.bulk.count) conversation\(model.bulk.count == 1 ? "" : "s") selected")
                 .font(TypeScale.display)
                 .foregroundStyle(Palette.ink)
                 .contentTransition(.numericText())
-            VStack(alignment: .leading, spacing: Space.s) {
-                ShortcutHint("Archive", keys: model.shortcuts.tokens(.archive))
-                ShortcutHint("Move to trash", keys: model.shortcuts.tokens(.trash))
-                ShortcutHint("Star", keys: model.shortcuts.tokens(.toggleStar))
-                ShortcutHint("Mark as read or unread", keys: model.shortcuts.tokens(.toggleUnread))
-                ShortcutHint("Select all", keys: model.shortcuts.tokens(.selectAll), style: model.shortcuts.style(.selectAll))
-                ShortcutHint("Clear selection", keys: model.shortcuts.tokens(.clearSelection))
-            }
+            Text("Actions in the toolbar apply to all of them.")
+                .font(TypeScale.body)
+                .foregroundStyle(Palette.inkSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

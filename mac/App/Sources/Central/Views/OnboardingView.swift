@@ -45,11 +45,8 @@ struct OnboardingView: View {
 
                 VStack(alignment: .leading, spacing: Space.m) {
                     Button { model.finishOnboarding() } label: {
-                        HStack(spacing: Space.s) {
-                            Text("Open Inbox")
-                            KeyCombo(["return"], emphasized: true)
-                        }
-                        .frame(maxWidth: .infinity)
+                        Text("Open Inbox")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.central(.primary, size: .large))
                     .keyboardShortcut(.return, modifiers: [])

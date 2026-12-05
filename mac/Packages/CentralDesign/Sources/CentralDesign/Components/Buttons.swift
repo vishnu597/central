@@ -116,11 +116,11 @@ public struct IconButton: View {
         .onHover { hovering = $0 }
         .help(tooltip)
         .accessibilityLabel(label)
-        .accessibilityHint(shortcut.map { "Shortcut " + $0.joined(separator: " ") } ?? "")
+        .accessibilityHint(shortcut.flatMap { $0.isEmpty ? nil : "Shortcut " + $0.joined(separator: " ") } ?? "")
     }
 
     private var tooltip: String {
-        guard let shortcut else { return label }
+        guard let shortcut, !shortcut.isEmpty else { return label }
         return "\(label)  \(shortcut.map(Keycap.display).joined(separator: " "))"
     }
 }

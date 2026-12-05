@@ -16,10 +16,9 @@ struct SchedulePickerView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.m) {
-                    Icon(picker.isSendLater ? .outbox : .snoozed, size: 13).foregroundStyle(Palette.marigoldInk)
+                    Icon(picker.isSendLater ? .outbox : .snoozed, size: 13).foregroundStyle(Palette.inkSecondary)
                     Text(picker.title).font(TypeScale.title).foregroundStyle(Palette.ink)
                     Spacer()
-                    Keycap("esc")
                 }
                 .padding(.horizontal, Space.l)
                 .frame(height: 48)
@@ -89,15 +88,8 @@ struct SchedulePickerView: View {
                 .datePickerStyle(.field)
                 .accessibilityLabel("Date and time")
             Spacer()
-            Button {
-                model.schedulePickerChoose()
-            } label: {
-                HStack(spacing: 6) {
-                    Text(picker.isSendLater ? "Schedule" : "Snooze")
-                    KeyCombo(["return"], emphasized: true)
-                }
-            }
-            .buttonStyle(.central(.primary))
+            Button(picker.isSendLater ? "Schedule" : "Snooze") { model.schedulePickerChoose() }
+                .buttonStyle(.central(.primary))
         }
         .padding(.horizontal, Space.l)
         .padding(.bottom, Space.m)
@@ -118,7 +110,7 @@ struct ScheduledListView: View {
                 Spacer()
                 Text(Formatting.count(model.scheduledItems.count)).font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
             }
-            .padding(.leading, model.sidebarVisible ? Space.l : Metrics.trafficLightsWidth + Space.s)
+            .padding(.leading, model.sidebarVisible ? Space.l : Metrics.windowControlsWidth)
             .padding(.trailing, Space.l)
             .padding(.top, 15)
             .padding(.bottom, Space.m)
@@ -209,14 +201,12 @@ struct ScheduledDetailView: View {
                     Text("Cc: " + item.draft.cc.joined(separator: ", ")).font(TypeScale.callout).foregroundStyle(Palette.inkSecondary)
                 }
                 HStack(spacing: Space.s) {
-                    Button { model.editScheduled(item.id) } label: {
-                        HStack(spacing: 6) { Text("Edit"); KeyCombo(["return"]) }
-                    }
-                    .buttonStyle(.central(.primary))
-                    Button { model.cancelScheduled(item.id) } label: {
-                        HStack(spacing: 6) { Text("Cancel send"); KeyCombo(["#"]) }
-                    }
-                    .buttonStyle(.central(.quiet))
+                    Button("Edit") { model.editScheduled(item.id) }
+                        .buttonStyle(.central(.primary))
+                        .help("Edit  ↩")
+                    Button("Cancel send") { model.cancelScheduled(item.id) }
+                        .buttonStyle(.central(.quiet))
+                        .help("Cancel send  #")
                 }
                 Rectangle().fill(Palette.rule).frame(height: 1)
                 ScrollView {
@@ -249,7 +239,7 @@ struct SnippetPickerView: View {
         let index = composer.snippetPicker?.index ?? 0
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Space.s) {
-                Icon(.drafts, size: 11).foregroundStyle(Palette.marigoldInk)
+                Icon(.drafts, size: 11).foregroundStyle(Palette.inkTertiary)
                 TextField("", text: Binding(
                     get: { composer.snippetPicker?.query ?? "" },
                     set: { composer.snippetPicker?.query = $0; composer.snippetPicker?.index = 0 }),
@@ -258,7 +248,6 @@ struct SnippetPickerView: View {
                     .font(TypeScale.body)
                     .focused($focused)
                     .accessibilityLabel("Snippet")
-                Keycap("esc")
             }
             .padding(.horizontal, Space.m)
             .frame(height: 38)

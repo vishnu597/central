@@ -233,12 +233,11 @@ final class AppModel {
         }
     }
 
-    var scopeSubtitle: String {
-        if isSearching { return "All accounts" }
-        switch scope {
-        case .unified: return "All accounts"
-        case .mailbox(let a, _): return account(a)?.displayName ?? ""
-        }
+    /// The account a mailbox belongs to; nil where the title already says enough
+    /// (unified mailboxes, search, or when there's only one account).
+    var scopeSubtitle: String? {
+        guard !isSearching, accounts.count > 1, case .mailbox(let a, _) = scope else { return nil }
+        return account(a)?.displayName
     }
 
     var isUnifiedScope: Bool {

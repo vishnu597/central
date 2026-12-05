@@ -57,7 +57,7 @@ All of these are ordinary `UserDefaults` keys, so you can pass them as arguments
 | `-CentralGoogleClientID …`, `-CentralMicrosoftClientID …` | OAuth public-client IDs for sign-in; see [`../README.md`](../README.md#oauth-configuration). |
 | `-CentralAppearance light\|dark\|system` | Force an appearance. You can also use View ▸ Appearance. |
 | `-CentralOnboarded NO` | Show first-run onboarding again. |
-| `-CentralScene <name>` | Open in a prepared state: `palette`, `composer`, `search`, `offline`, `focus`, `newsletter`, `bulk`, `undo`, `failure`, `shortcuts`, `onboarding`, `sidebar`, `outlook`. |
+| `-CentralScene <name>` | Open in a prepared state: `palette`, `composer`, `search`, `offline`, `focus`, `newsletter`, `bulk`, `undo`, `failure`, `shortcuts`, `onboarding`, `sidebar`, `nosidebar`, `outlook`. |
 | `-CentralSnapshot /path/out.png` | Render the window to a PNG and quit (add `-CentralSnapshotDelay 4` for slower scenes). This draws the view tree directly, so it works without screen-recording permission and while the screen is locked. |
 
 The **Developer** menu (mock data only) can go offline, fail the next action,

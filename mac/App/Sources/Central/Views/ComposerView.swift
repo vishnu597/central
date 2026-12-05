@@ -118,9 +118,7 @@ struct ComposerView: View {
             } label: {
                 if let account = model.account(composer.draft.fromAccountID) {
                     HStack(spacing: 6) {
-                        Circle().fill(Palette.hue(account.hue)).frame(width: 6, height: 6)
                         Text(composer.draft.fromAddress ?? account.emailAddress).font(TypeScale.body).foregroundStyle(Palette.ink)
-                        ProviderTag(account.provider.displayName)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(Palette.inkTertiary)
@@ -218,22 +216,14 @@ struct ComposerView: View {
 
     private var footer: some View {
         HStack(spacing: Space.s) {
-            Button { composer.commitRecipients(); model.send(composer) } label: {
-                HStack(spacing: 6) {
-                    Text("Send")
-                    KeyCombo(["cmd", "return"], emphasized: true)
-                }
-            }
-            .buttonStyle(.central(.primary))
-            .keyboardShortcut(.return, modifiers: .command)
-            Button { model.openSendLaterPicker(composer) } label: {
-                HStack(spacing: 6) {
-                    Text("Send later")
-                    KeyCombo(["shift", "cmd", "return"])
-                }
-            }
-            .buttonStyle(.central(.quiet))
-            .help(AppModel.scheduledSendCaveat)
+            // Shortcuts are in the hint bar below and in each tooltip.
+            Button("Send") { composer.commitRecipients(); model.send(composer) }
+                .buttonStyle(.central(.primary))
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Send  ⌘↩")
+            Button("Send later") { model.openSendLaterPicker(composer) }
+                .buttonStyle(.central(.quiet))
+                .help("Send later  ⇧⌘↩. " + AppModel.scheduledSendCaveat)
             IconButton(.drafts, label: "Insert snippet", shortcut: ["cmd", "j"]) { composer.openSnippetPicker(target: nil) }
             IconButton(.attachment, label: "Attach files", shortcut: ["shift", "cmd", "a"]) { composer.addAttachments() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])

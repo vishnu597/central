@@ -39,8 +39,6 @@ struct SearchField: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
-                } else if !focused {
-                    Keycap("/")
                 }
             }
             .padding(.horizontal, Space.s)

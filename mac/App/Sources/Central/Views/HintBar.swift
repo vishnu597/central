@@ -88,8 +88,8 @@ struct HintBar: View {
             return [hint("Down", .next), hint("Up", .previous), ("Open list", ["return"], .chord),
                     hint("Next pane", .focusNextPane)].compactMap { $0 }
         case .list, .reader:
-            var h: [Hint?] = [hint("Next", .next), hint("Archive", .archive), hint("Snooze", .snooze), hint("Reply", .reply),
-                              hint("Star", .toggleStar), hint("Select", .toggleSelect), hint("Search", .search)]
+            // The few keys that cover most of a session; everything else is one ? away.
+            var h: [Hint?] = [hint("Next", .next), hint("Archive", .archive), hint("Reply", .reply), hint("Search", .search)]
             if model.canPerform(.loadImages) { h.insert(hint("Load images", .loadImages), at: 2) }
             if !model.undoStack.isEmpty { h.append(hint("Undo", .undo)) }
             h.append(hint("Commands", .palette))
@@ -102,26 +102,23 @@ struct HintBar: View {
         title.hasPrefix("Go to ") ? String(title.dropFirst(6)) : title
     }
 
+    /// Background work, only when the sidebar (which shows it in full) is hidden.
+    /// Offline has its own banner, and being up to date needs no announcement.
     @ViewBuilder private var status: some View {
-        HStack(spacing: 6) {
-            if !model.isOnline {
-                Icon(.offline, size: 10).foregroundStyle(Palette.inkSecondary)
-                Text(model.waitingChanges > 0 ? "Offline · \(model.waitingChanges) waiting" : "Offline")
-                    .font(TypeScale.mono).foregroundStyle(Palette.inkSecondary)
-            } else if let sync = model.syncOverall {
-                PendingGlyph(size: 9)
-                Text("Syncing older mail · \(Int(sync.fraction * 100))%")
-                    .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
-            } else if let index = model.searchIndexing {
-                PendingGlyph(size: 9)
-                Text("Indexing for search · \(Int(index.fraction * 100))%")
-                    .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
-            } else {
-                Circle().fill(Palette.sage).frame(width: 5, height: 5)
-                Text("Up to date").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+        if !model.sidebarVisible || model.focusMode {
+            HStack(spacing: 6) {
+                if let sync = model.syncOverall {
+                    PendingGlyph(size: 9)
+                    Text("Syncing older mail · \(Int(sync.fraction * 100))%")
+                        .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                } else if let index = model.searchIndexing {
+                    PendingGlyph(size: 9)
+                    Text("Indexing for search · \(Int(index.fraction * 100))%")
+                        .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                }
             }
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
     }
 }
 

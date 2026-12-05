@@ -53,6 +53,8 @@ extension AppModel {
                 go(to: .mailbox(AccountID("harbor"), "inbox"))
                 focus(.sidebar)
                 collapsedAccounts = [AccountID("work"), AccountID("home")]
+            case "nosidebar":
+                perform(.toggleSidebar)
             case "sidebar":
                 focus(.sidebar)
                 moreExpanded.insert(AccountID("work"))

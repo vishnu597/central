@@ -84,8 +84,8 @@ public struct SuggestionChip: View {
     }
 }
 
-/// A label pill shown on conversations and in the reader (Gmail labels,
-/// Outlook categories).
+/// A label shown in the reader (Gmail labels, Outlook categories): the label's
+/// colour dot and its name, drawn exactly as in the sidebar so the two read as one.
 public struct LabelPill: View {
     let title: String
     let hue: Int
@@ -103,9 +103,7 @@ public struct LabelPill: View {
                 .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 6)
         .frame(height: 18)
-        .background(Palette.hue(hue).opacity(0.1), in: .capsule)
         .accessibilityLabel("Label \(title)")
     }
 }
