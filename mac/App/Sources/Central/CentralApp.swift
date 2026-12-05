@@ -99,6 +99,8 @@ struct CentralCommands: Commands {
             item(.sendLater)
             item(.insertSnippet)
             item(.manageSnippets)
+            Divider()
+            item(.addAccount)
         }
         CommandMenu("Message") {
             item(.archive)

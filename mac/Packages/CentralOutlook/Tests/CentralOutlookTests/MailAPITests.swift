@@ -64,6 +64,19 @@ struct MailAPITests {
         #expect(try await h.provider.attachment(messageID: "m", attachmentID: "attached-mail", expandItem: true).item?["subject"] == .string("Nested"))
         await h.done()
     }
+    @Test func attachmentListSelectsContentIdByTypeCastAndFallsBackWhenRejected() async throws {
+        let h = try await Harness.make([
+            .init(##"{"error":{"code":"BadRequest","message":"Parsing OData Select and Expand failed"}}"##, status: 400) {
+                #expect(query($0, "$select") == "id,name,contentType,size,isInline,microsoft.graph.fileAttachment/contentId")
+            },
+            .init(##"{"value":[{"@odata.type":"#microsoft.graph.fileAttachment","id":"a","isInline":true,"contentId":"img@x"}]}"##) {
+                #expect(query($0, "$select") == nil)
+            },
+        ])
+        let attachments = try await h.provider.attachments(messageID: "m")
+        #expect(attachments.first?.contentId == "img@x")
+        await h.done()
+    }
     @Test func mutationsAndRestore() async throws {
         let h = try await Harness.make([
             .init(##"{"id":"m","isRead":true}"##) { #expect(jsonBody($0)["isRead"] == .bool(true)); #expect($0.httpMethod == "PATCH") },
