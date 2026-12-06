@@ -7,10 +7,8 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            PaletteLauncher()
-                .padding(.horizontal, Space.m)
-                .padding(.bottom, Space.s)
+            // Room for the traffic lights and the pinned sidebar toggle (RootView).
+            Color.clear.frame(height: Metrics.paneHeaderHeight)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(AppModel.unifiedRoles, id: \.self) { role in
@@ -38,46 +36,6 @@ struct SidebarView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Mailboxes")
     }
-
-    private var header: some View {
-        HStack(spacing: Space.xxs) {
-            Spacer(minLength: Metrics.trafficLightsWidth)
-            IconButton(.sidebar, label: "Hide sidebar", shortcut: ["ctrl", "cmd", "s"]) { model.perform(.toggleSidebar) }
-            IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
-        }
-        .padding(.horizontal, Space.s)
-        .frame(height: Metrics.paneHeaderHeight)
-    }
-}
-
-/// Looks like a field, opens the command palette. The one obvious door into
-/// every action and mailbox.
-private struct PaletteLauncher: View {
-    @Environment(AppModel.self) private var model
-    @State private var hovering = false
-
-    var body: some View {
-        Button { model.perform(.palette) } label: {
-            HStack(spacing: Space.s) {
-                Icon(.search, size: 11).foregroundStyle(Palette.inkTertiary)
-                Text("Go to or do anything")
-                    .font(TypeScale.callout)
-                    .foregroundStyle(Palette.inkTertiary)
-                Spacer(minLength: 0)
-                KeyCombo(model.shortcuts.tokens(.palette), style: model.shortcuts.style(.palette))
-            }
-            .padding(.leading, Space.s)
-            .padding(.trailing, 5)
-            .frame(height: 28)
-            .background(hovering ? Palette.hover : Palette.sunken.opacity(0.55), in: .central(Radius.m))
-            .overlay { RoundedRectangle.central(Radius.m).strokeBorder(Palette.rule, lineWidth: 0.5) }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel("Command palette")
-        .accessibilityHint("Shortcut Command K")
-    }
 }
 
 private struct AccountSection: View {
@@ -97,12 +55,7 @@ private struct AccountSection: View {
                 }
             } label: {
                 HStack(spacing: Space.s) {
-                    Circle().fill(Palette.hue(account.hue)).frame(width: 7, height: 7).frame(width: 18)
-                    // The provider tag gives way before the account name does.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.s) { accountName; ProviderTag(account.provider.displayName) }
-                        accountName
-                    }
+                    accountName
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -161,7 +114,7 @@ private struct AccountSection: View {
 extension AccountSection {
     fileprivate var accountName: some View {
         Text(account.displayName)
-            .font(TypeScale.calloutStrong)
+            .font(TypeScale.captionStrong)
             .foregroundStyle(Palette.inkSecondary)
             .lineLimit(1)
     }
@@ -269,13 +222,11 @@ private struct SidebarFooter: View {
                     }
                 }
                 if let sync = model.syncOverall {
-                    ProgressRule("Syncing older mail",
-                                 detail: "\(Formatting.count(sync.indexed)) of \(Formatting.count(sync.total)) messages",
-                                 fraction: sync.fraction)
+                    ProgressRule("Syncing older mail", fraction: sync.fraction)
+                        .help("\(Formatting.count(sync.indexed)) of \(Formatting.count(sync.total)) messages")
                 } else if let index = model.searchIndexing {
-                    ProgressRule("Indexing for search",
-                                 detail: "\(Formatting.count(index.indexed)) of \(Formatting.count(index.total)) messages",
-                                 fraction: index.fraction)
+                    ProgressRule("Indexing for search", fraction: index.fraction)
+                        .help("\(Formatting.count(index.indexed)) of \(Formatting.count(index.total)) messages")
                 }
             }
             .padding(Space.m)

@@ -28,13 +28,14 @@ enum EmailHTML {
         <style>
         :root { color-scheme: \(isDark ? "dark" : "light"); }
         html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
-        body { font: \(Int(TypeScale.readingCSSSize))px/\(TypeScale.readingCSSLineHeight) -apple-system, BlinkMacSystemFont, sans-serif;
+        \(themed ? EmailFonts.faces(mono: body.range(of: "<(pre|code)\\b", options: [.regularExpression, .caseInsensitive]) != nil) : "")
+        body { font: \(Int(TypeScale.readingCSSSize))px/\(TypeScale.readingCSSLineHeight) \(themed ? Typeface.sans.cssStack : "-apple-system, BlinkMacSystemFont, sans-serif");
                color: \(themed ? ink : "#1d1b17"); -webkit-font-smoothing: antialiased; overflow-wrap: anywhere; display: flow-root; }
         \(themed ? "p { margin: 0 0 0.85em; } a { color: \(link); text-underline-offset: 2px; }" : "")
         blockquote { margin: 0.6em 0; padding-left: 12px; border-left: 2px solid \(rule); color: \(secondary); }
         img { max-width: 100%; height: auto; }
         table { max-width: 100% !important; }
-        pre, code { font: 12px ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+        pre, code { font: 12px \(themed ? Typeface.mono.cssStack : "ui-monospace, Menlo, monospace"); white-space: pre-wrap; }
         </style></head><body>\(sanitize(body))</body></html>
         """
     }
@@ -55,6 +56,26 @@ enum EmailHTML {
     }
 }
 
+/// Geist for plain (non-designed) mail. The web view renders out of process and
+/// cannot see fonts the app registers, so the faces are embedded as data: URLs,
+/// which the message CSP already allows. Designed mail keeps its own fonts.
+enum EmailFonts {
+    private static func face(_ family: String, file: String, weight: String) -> String? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("WebFonts/\(file)"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return "@font-face { font-family: '\(family)'; font-weight: \(weight); font-style: normal; src: url(data:font/ttf;base64,\(data.base64EncodedString())) format('truetype'); }"
+    }
+
+    /// One variable file covers every weight a message can ask for.
+    private static let sans = face("Geist", file: "Geist-Variable.ttf", weight: "100 900") ?? ""
+    /// Only embedded when the message has code in it.
+    private static let mono = face("Geist Mono", file: "GeistMono-Regular.ttf", weight: "400") ?? ""
+
+    static func faces(mono includeMono: Bool) -> String {
+        includeMono ? sans + "\n" + mono : sans
+    }
+}
+
 /// The content-blocking rule list, compiled once and shared.
 @MainActor
 enum RemoteContentBlocker {
@@ -67,9 +88,18 @@ enum RemoteContentBlocker {
         let task = Task<WKContentRuleList?, Never> {
             let rules = """
             [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
-             {"trigger":{"url-filter":"^(about|data|cid):"},"action":{"type":"ignore-previous-rules"}}]
+             {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}},
+             {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+             {"trigger":{"url-filter":"^cid:"},"action":{"type":"ignore-previous-rules"}}]
             """
-            return try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "central.block-remote", encodedContentRuleList: rules)
+            // WebKit's url-filter has no alternation, so each allowed scheme is its own rule.
+            // A rule that fails to compile leaves no list at all, so the failure is logged.
+            do {
+                return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "central.block-remote", encodedContentRuleList: rules)
+            } catch {
+                NSLog("Central: remote-content rule list failed to compile: %@", "\(error)")
+                return nil
+            }
         }
         compiling = task
         let list = await task.value

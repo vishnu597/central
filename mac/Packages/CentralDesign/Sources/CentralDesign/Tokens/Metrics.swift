@@ -36,6 +36,9 @@ public enum Metrics {
     public static let hintBarHeight: CGFloat = 30
     public static let titlebarInset: CGFloat = 28
     public static let trafficLightsWidth: CGFloat = 78
+    /// Traffic lights plus the pinned sidebar toggle: where content starts when
+    /// the sidebar is hidden.
+    public static let windowControlsWidth: CGFloat = trafficLightsWidth + iconButtonSize + Space.s
     public static let readingMeasure: CGFloat = 700
 
     public static let sidebarWidth: ClosedRange<CGFloat> = 184...320

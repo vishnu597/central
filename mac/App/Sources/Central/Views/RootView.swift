@@ -27,7 +27,7 @@ struct RootView: View {
                                message: offlineMessage,
                                actionTitle: model.mock != nil ? "Go online" : nil,
                                action: model.mock != nil ? { model.perform(.devToggleOffline) } : nil)
-                            .padding(.leading, model.sidebarVisible && !model.focusMode ? 0 : Metrics.trafficLightsWidth)
+                            .padding(.leading, model.sidebarVisible && !model.focusMode ? 0 : Metrics.windowControlsWidth)
                             .transition(.opacity)
                     }
                     HStack(spacing: 0) {
@@ -51,6 +51,17 @@ struct RootView: View {
             HintBar()
         }
         .background(Palette.canvas)
+        .overlay(alignment: .topLeading) {
+            // One sidebar toggle, pinned beside the traffic lights so it never moves
+            // whether the sidebar is open or closed. Focused reading puts its own
+            // Back button in this spot.
+            if !model.focusMode {
+                IconButton(.sidebar, label: model.sidebarVisible ? "Hide sidebar" : "Show sidebar",
+                           shortcut: model.shortcuts.tokens(.toggleSidebar)) { model.perform(.toggleSidebar) }
+                    .padding(.leading, Metrics.trafficLightsWidth)
+                    .padding(.top, (Metrics.paneHeaderHeight - Metrics.iconButtonSize) / 2)
+            }
+        }
         .overlay(alignment: .bottom) {
             ToastStack()
                 .padding(.bottom, Metrics.hintBarHeight + Space.m)
