@@ -211,7 +211,7 @@ struct ScheduledDetailView: View {
                 Rectangle().fill(Palette.rule).frame(height: 1)
                 ScrollView {
                     Text(item.draft.body)
-                        .font(.system(size: TypeScale.readingCSSSize))
+                        .font(Typeface.sans.font(TypeScale.readingCSSSize))
                         .foregroundStyle(Palette.ink)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -312,7 +312,7 @@ struct SnippetSettingsView: View {
                     ForEach(model.snippets.snippets) { snippet in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(snippet.name.isEmpty ? "Untitled" : snippet.name)
-                            if !snippet.trigger.isEmpty { Text(snippet.trigger).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                            if !snippet.trigger.isEmpty { Text(snippet.trigger).font(TypeScale.mono).foregroundStyle(.secondary) }
                         }
                         .tag(snippet.id)
                     }
@@ -334,12 +334,12 @@ struct SnippetSettingsView: View {
                 TextField("Name", text: $editing.name)
                 TextField("Trigger", text: $editing.trigger, prompt: Text(";sig"))
                 Text("Type the trigger in a message to insert the snippet. Or press ⌘J in the composer to pick one.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(TypeScale.caption).foregroundStyle(.secondary)
                 TextEditor(text: $editing.body)
-                    .font(.body)
+                    .font(TypeScale.body)
                     .frame(minHeight: 160)
                     .accessibilityLabel("Snippet text")
-                if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+                if let problem { Text(problem).font(TypeScale.caption).foregroundStyle(.red) }
                 HStack {
                     Spacer()
                     Button("Save") { problem = model.snippets.save(editing); if problem == nil { selection = editing.id } }

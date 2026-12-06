@@ -284,7 +284,7 @@ private struct AttachmentTile: View {
                 ZStack {
                     RoundedRectangle.central(Radius.s).fill(Palette.sunken)
                     Text(ext)
-                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .font(Typeface.mono.font(8.5, .bold))
                         .foregroundStyle(Palette.inkSecondary)
                 }
                 .frame(width: 32, height: 32)

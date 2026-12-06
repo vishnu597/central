@@ -52,7 +52,7 @@ struct ShortcutsSettingsView: View {
                 Text("Menu bar").frame(width: 150, alignment: .leading)
                 Color.clear.frame(width: 22, height: 1)
             }
-            .font(.caption.weight(.semibold))
+            .font(TypeScale.captionStrong)
             .foregroundStyle(.secondary)
             .padding(.horizontal, Space.l + Space.m)
             .padding(.bottom, Space.xs)
@@ -65,7 +65,7 @@ struct ShortcutsSettingsView: View {
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
             Text("Shortcut keys work when you're not typing. Sequences are two plain keys, like G then I. Menu bar shortcuts need ⌘ or ⌃. While recording, Esc cancels and Delete clears.")
-                .font(.caption)
+                .font(TypeScale.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Space.l)
@@ -124,7 +124,7 @@ struct ShortcutsSettingsView: View {
                 conflictBanner(pending)
             }
             if let problem, problem.ref.commandID == command.bindingID {
-                Text(problem.message).font(.caption).foregroundStyle(.red)
+                Text(problem.message).font(TypeScale.caption).foregroundStyle(.red)
             }
         }
         .padding(.vertical, 2)
@@ -179,7 +179,7 @@ struct ShortcutsSettingsView: View {
             Text(change.conflicts.contains { $0.kind == .prefix }
                  ? "\(change.binding.description) overlaps \(names.joined(separator: ", ")): one starts the other's sequence."
                  : "\(change.binding.description) is used by \(names.joined(separator: ", ")).")
-                .font(.callout)
+                .font(TypeScale.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Space.s)
             Button("Swap") { resolve(change, .swap) }
@@ -386,7 +386,7 @@ private struct SignatureEditor: View {
                 }
             }
             TextEditor(text: $text)
-                .font(.system(size: 12))
+                .font(Typeface.sans.font(12))
                 .scrollContentBackground(.hidden)
                 .frame(height: 64)
                 .padding(Space.xs)

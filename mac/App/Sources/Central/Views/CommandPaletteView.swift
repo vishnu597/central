@@ -19,7 +19,7 @@ struct CommandPaletteView: View {
                     Icon(.search, size: 13).foregroundStyle(Palette.inkTertiary)
                     TextField("", text: $model.paletteQuery, prompt: Text("Type a command or a mailbox").foregroundStyle(Palette.inkTertiary))
                         .textFieldStyle(.plain)
-                        .font(.system(size: 16))
+                        .font(Typeface.sans.font(16))
                         .foregroundStyle(Palette.ink)
                         .focused($focused)
                         .accessibilityLabel("Command")

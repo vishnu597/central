@@ -25,6 +25,8 @@
 	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>Central</string>
+	<key>ATSApplicationFontsPath</key>
+	<string>Fonts</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>

@@ -133,7 +133,7 @@ public struct Avatar: View {
     public var body: some View {
         let hue = Avatar.hueIndex(for: name)
         Text(Avatar.initials(name))
-            .font(.system(size: size * 0.38, weight: .semibold))
+            .font(Typeface.sans.font(size * 0.38, .semibold))
             .foregroundStyle(Palette.hue(hue))
             .frame(width: size, height: size)
             .background(Palette.hue(hue).opacity(0.14), in: .circle)

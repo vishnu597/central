@@ -34,7 +34,7 @@ struct ComposerView: View {
             }
             subjectRow
             TextEditor(text: $composer.draft.body)
-                .font(.system(size: TypeScale.readingCSSSize))
+                .font(Typeface.sans.font(TypeScale.readingCSSSize))
                 .foregroundStyle(Palette.ink)
                 .scrollContentBackground(.hidden)
                 .lineSpacing(3)

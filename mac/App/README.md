@@ -21,7 +21,7 @@ mac/App
 │   │                        CommandPalette, SearchField, HintBar/Shortcuts, Onboarding
 │   └── Support/             Formatting, demo scenes, window snapshots
 ├── Resources/Info.plist
-└── scripts/                 build-app.sh, make-icon.swift
+└── scripts/                 build-app.sh, bench.sh
 ```
 
 Design tokens and shared components live in

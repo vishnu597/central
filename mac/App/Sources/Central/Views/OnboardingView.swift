@@ -22,7 +22,7 @@ struct OnboardingView: View {
                             .foregroundStyle(Palette.ink)
                     }
                     Text("Gmail and Outlook in one window, built to move at the speed you read.")
-                        .font(.system(size: 15))
+                        .font(Typeface.sans.font(15))
                         .foregroundStyle(Palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -70,7 +70,7 @@ struct OnboardingView: View {
         let isConnected = connected.contains(provider) || (model.connector != nil && !accounts.isEmpty)
         return HStack(spacing: Space.m) {
             Text(provider == .gmail ? "G" : "O")
-                .font(.system(size: 13, weight: .semibold, design: .serif))
+                .font(Typeface.serif.font(13))
                 .foregroundStyle(Palette.inkSecondary)
                 .frame(width: 32, height: 32)
                 .background(Palette.sunken, in: .central(Radius.m))

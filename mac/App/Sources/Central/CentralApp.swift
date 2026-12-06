@@ -34,6 +34,7 @@ struct CentralApp: App {
         Window("Central", id: "main") {
             RootView()
                 .environment(model)
+                .font(TypeScale.body)
                 .frame(minWidth: 1000, minHeight: 620)
                 .onAppear { applyAppearance(appearance) }
                 .onChange(of: appearance) { _, new in applyAppearance(new) }
@@ -46,6 +47,7 @@ struct CentralApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .font(TypeScale.body)
         }
     }
 

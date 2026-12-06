@@ -115,7 +115,7 @@ public struct ProviderTag: View {
     public init(_ name: String) { self.name = name }
     public var body: some View {
         Text(name.lowercased())
-            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .font(Typeface.mono.font(9.5, .medium))
             .foregroundStyle(Palette.inkTertiary)
             .padding(.horizontal, 4)
             .frame(height: 15)
