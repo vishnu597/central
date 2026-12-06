@@ -92,7 +92,8 @@ private struct ConversationReader: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
-                    let labels = s.labelIDs.compactMap { model.mailbox(s.accountID, $0) }
+                    // Labels and categories only; the folder a message sits in is the sidebar's job.
+                    let labels = s.labelIDs.compactMap { model.mailbox(s.accountID, $0) }.filter { $0.role == .label }
                     let badge = model.badges[s.id]
                     if !labels.isEmpty || badge != nil {
                         HStack(spacing: Space.s) {

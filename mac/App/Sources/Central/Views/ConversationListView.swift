@@ -41,10 +41,11 @@ struct ConversationListView: View {
                         .lineLimit(1)
                 }
             }
+            // Only the title shares a row with the window controls; the field keeps its full width.
+            .padding(.leading, model.sidebarVisible ? 0 : Metrics.windowControlsWidth - Space.l)
             SearchField()
         }
-        .padding(.leading, model.sidebarVisible ? Space.l : Metrics.windowControlsWidth)
-        .padding(.trailing, Space.l)
+        .padding(.horizontal, Space.l)
         .padding(.top, 15)
         .padding(.bottom, Space.m)
     }
