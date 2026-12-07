@@ -20,6 +20,12 @@ public struct Account: Codable, Sendable, Hashable, Identifiable {
     public var provider: ProviderKind
     public var emailAddress: String
     public var displayName: String
+    /// What to call the account in the interface: its name, or its address when
+    /// the provider gave no name (Gmail's profile has none).
+    public var title: String {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? emailAddress : name
+    }
     /// Additional addresses that count as "me" (send-as aliases). Used for reply status.
     public var aliases: [String]
     public var createdAt: Date

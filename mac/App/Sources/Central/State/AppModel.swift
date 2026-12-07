@@ -241,7 +241,7 @@ final class AppModel {
     /// (unified mailboxes, search, or when there's only one account).
     var scopeSubtitle: String? {
         guard !isSearching, accounts.count > 1, case .mailbox(let a, _) = scope else { return nil }
-        return account(a)?.displayName
+        return account(a)?.title
     }
 
     var isUnifiedScope: Bool {

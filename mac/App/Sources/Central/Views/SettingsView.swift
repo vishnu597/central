@@ -336,7 +336,7 @@ private struct AccountSettingsCard: View {
             HStack(spacing: Space.s) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Space.s) {
-                        Text(account.displayName.isEmpty ? account.emailAddress : account.displayName)
+                        Text(account.title)
                             .font(TypeScale.bodyStrong).foregroundStyle(Palette.ink)
                         ProviderTag(account.provider.displayName)
                     }

@@ -96,7 +96,7 @@ private struct AccountSection: View {
         let scope = inbox.map { MailboxScope.mailbox(account.id, $0.id) }
         let isCurrent = scope != nil && model.scope == scope && !model.isSearching
         ZStack(alignment: .leading) {
-            NavigationRow(icon: nil, title: account.displayName, count: inbox?.unreadCount,
+            NavigationRow(icon: nil, title: account.title, count: inbox?.unreadCount,
                           state: RowState(isCursor: isCurrent,
                                           paneFocused: model.focusedPane == .sidebar && model.panesHaveKeyboard,
                                           isHovered: hovering))
@@ -105,7 +105,7 @@ private struct AccountSection: View {
                     if let scope { model.go(to: scope); model.focus(.sidebar) } else { toggle() }
                 }
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("\(account.displayName) Inbox, \(account.emailAddress)")
+                .accessibilityLabel("\(account.title) Inbox, \(account.emailAddress)")
                 .accessibilityValue((inbox.map { $0.unreadCount > 0 ? "\($0.unreadCount) unread" : "" } ?? "")
                                     + (needsReconnect ? ", needs reconnecting" : ""))
                 .accessibilityAction(named: expanded ? "Hide folders" : "Show folders") { toggle() }
@@ -119,7 +119,7 @@ private struct AccountSection: View {
             }
             .buttonStyle(.plain)
             .padding(.leading, Space.m)
-            .accessibilityLabel(expanded ? "Hide \(account.displayName) folders" : "Show \(account.displayName) folders")
+            .accessibilityLabel(expanded ? "Hide \(account.title) folders" : "Show \(account.title) folders")
         }
         .help(needsReconnect ? "\(account.emailAddress): sign in again to resume syncing" : account.emailAddress)
     }
