@@ -99,7 +99,8 @@ private struct AccountSection: View {
             NavigationRow(icon: nil, title: account.title, count: inbox?.unreadCount,
                           state: RowState(isCursor: isCurrent,
                                           paneFocused: model.focusedPane == .sidebar && model.panesHaveKeyboard,
-                                          isHovered: hovering))
+                                          isHovered: hovering),
+                          truncation: .middle)
                 .onHover { hovering = $0 }
                 .onTapGesture {
                     if let scope { model.go(to: scope); model.focus(.sidebar) } else { toggle() }

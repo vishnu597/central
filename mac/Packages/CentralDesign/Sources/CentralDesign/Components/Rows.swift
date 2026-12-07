@@ -73,14 +73,18 @@ public struct NavigationRow: View {
     let tint: Color?
     let state: RowState
     let trailingBadge: AnyView?
+    let truncation: Text.TruncationMode
 
-    public init(icon: CentralIcon?, title: String, count: Int? = nil, tint: Color? = nil, state: RowState, trailingBadge: AnyView? = nil) {
+    /// `truncation: .middle` for titles whose end matters, such as an email address's domain.
+    public init(icon: CentralIcon?, title: String, count: Int? = nil, tint: Color? = nil, state: RowState,
+                trailingBadge: AnyView? = nil, truncation: Text.TruncationMode = .tail) {
         self.icon = icon
         self.title = title
         self.count = count
         self.tint = tint
         self.state = state
         self.trailingBadge = trailingBadge
+        self.truncation = truncation
     }
 
     public var body: some View {
@@ -90,6 +94,7 @@ public struct NavigationRow: View {
                 .font(state.isCursor ? TypeScale.bodyMedium : TypeScale.body)
                 .foregroundStyle(state.isCursor || state.isHovered ? Palette.ink : Palette.inkSecondary)
                 .lineLimit(1)
+                .truncationMode(truncation)
             Spacer(minLength: Space.xs)
             if let trailingBadge { trailingBadge }
             if let count, count > 0 {
