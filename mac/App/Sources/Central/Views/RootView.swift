@@ -12,6 +12,9 @@ struct RootView: View {
     @AppStorage(HintBar.alwaysShowKey) private var alwaysShowHints = false
     @State private var router: KeyRouter?
     @State private var hostWindow = WindowBox()
+    /// Vertical centre of the traffic lights, from the window itself, so the
+    /// sidebar toggle sits on their line whatever the macOS version draws.
+    @State private var trafficLightsMidY: CGFloat = 14
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,14 +56,13 @@ struct RootView: View {
         }
         .background(Palette.canvas)
         .overlay(alignment: .topLeading) {
-            // One sidebar toggle, pinned beside the traffic lights so it never moves
-            // whether the sidebar is open or closed. Focused reading puts its own
-            // Back button in this spot.
+            // One sidebar toggle, on the traffic lights' row so it never moves
+            // whether the sidebar is open or closed.
             if !model.focusMode {
                 IconButton(.sidebar, label: model.sidebarVisible ? "Hide sidebar" : "Show sidebar",
                            shortcut: model.shortcuts.tokens(.toggleSidebar)) { model.perform(.toggleSidebar) }
                     .padding(.leading, Metrics.trafficLightsWidth)
-                    .padding(.top, (Metrics.paneHeaderHeight - Metrics.iconButtonSize) / 2)
+                    .padding(.top, max(0, trafficLightsMidY - Metrics.iconButtonSize / 2))
             }
         }
         .overlay(alignment: .bottom) {
@@ -112,6 +114,9 @@ struct RootView: View {
         .background(WindowReader { [hostWindow] window in
             hostWindow.window = window
             router?.window = window
+            if let mid = Self.trafficLightsMidY(in: window), abs(mid - trafficLightsMidY) > 0.5 {
+                trafficLightsMidY = mid
+            }
         })
         .onAppear {
             model.start()
@@ -122,6 +127,14 @@ struct RootView: View {
                 router = r
             }
         }
+    }
+
+    /// The close button's vertical centre, measured from the top of the window.
+    private static func trafficLightsMidY(in window: NSWindow) -> CGFloat? {
+        guard let button = window.standardWindowButton(.closeButton), let content = window.contentView else { return nil }
+        let frame = button.convert(button.bounds, to: nil)
+        let mid = content.bounds.height - content.convert(frame, from: nil).midY
+        return mid > 0 && mid < 60 ? mid : nil
     }
 
     /// Room the permanent hint strip takes, when it's on.
