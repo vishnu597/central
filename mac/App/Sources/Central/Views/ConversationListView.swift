@@ -35,10 +35,17 @@ struct ConversationListView: View {
                 Spacer(minLength: Space.s)
                 if let resultCount {
                     Text(resultCount)
-                        .font(TypeScale.mono)
+                        .font(TypeScale.figure)
                         .foregroundStyle(Palette.inkTertiary)
                         .contentTransition(.numericText())
                         .lineLimit(1)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                // New message belongs to the mailbox, not to the conversation being read.
+                if resultCount == nil {
+                    IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
+                        .padding(.trailing, -Space.s)
                 }
             }
             // Only the title shares a row with the window controls; the field keeps its full width.
@@ -135,12 +142,12 @@ struct ConversationRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(senderLine)
-                        .font(c.isUnread ? TypeScale.bodyStrong : TypeScale.bodyMedium)
+                        .font(c.isUnread ? TypeScale.bodyStrong : TypeScale.body)
                         .foregroundStyle(c.isUnread ? Palette.ink : Palette.inkSecondary)
                         .lineLimit(1)
                     if c.messageCount > 1 {
                         Text("\(c.messageCount)")
-                            .font(TypeScale.mono)
+                            .font(TypeScale.figure)
                             .foregroundStyle(Palette.inkTertiary)
                     }
                     Spacer(minLength: Space.xs)
@@ -149,24 +156,24 @@ struct ConversationRow: View {
                         Icon(.attachment, size: 10).foregroundStyle(Palette.inkTertiary)
                     }
                     if c.isStarred {
-                        Icon(.starFilled, size: 10).foregroundStyle(Palette.marigold)
+                        Icon(.starFilled, size: 10).foregroundStyle(Palette.inkSecondary)
                     }
                     if let until = c.snoozedUntil {
-                        Icon(.snoozed, size: 10).foregroundStyle(Palette.marigoldInk)
+                        Icon(.snoozed, size: 10).foregroundStyle(Palette.inkSecondary)
                         Text(Formatting.listDate(until))
-                            .font(TypeScale.mono)
-                            .foregroundStyle(Palette.marigoldInk)
+                            .font(TypeScale.figure)
+                            .foregroundStyle(Palette.inkSecondary)
                             .fixedSize()
                             .help("Snoozed until \(Formatting.later(until))")
                     } else {
                         Text(Formatting.listDate(c.date))
-                            .font(TypeScale.mono)
-                            .foregroundStyle(c.isUnread ? Palette.ink : Palette.inkTertiary)
+                            .font(TypeScale.figure)
+                            .foregroundStyle(Palette.inkTertiary)
                             .fixedSize()
                     }
                 }
                 (Text(c.subject).foregroundColor(c.isUnread ? Palette.ink : Palette.inkSecondary)
-                    .font(c.isUnread ? TypeScale.calloutStrong : TypeScale.callout)
+                    .font(TypeScale.callout)
                  + Text("  " + c.snippet).foregroundColor(Palette.inkTertiary).font(TypeScale.callout))
                     .lineLimit(1)
             }

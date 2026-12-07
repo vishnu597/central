@@ -2,31 +2,60 @@ import CentralDesign
 import CentralMail
 import SwiftUI
 
-/// The bottom strip: the handful of keys that matter *right now* on the left,
-/// background state on the right. It changes with context so the shortcuts you
-/// see are always the ones that will work.
+/// Shortcut hints for the moment you're in.
+///
+/// By default they appear only when the context changes and there's something
+/// new to learn: after a prefix key such as `g`, while searching, while several
+/// conversations are selected, while picking a send time. Then they float at
+/// the bottom of the window and leave when the moment does. In the everyday list
+/// and reader the keys live in tooltips, the menus, ⌘K and `?`.
+///
+/// With View ▸ Always Show Shortcut Hints, they become a permanent strip that
+/// also carries background status.
 struct HintBar: View {
     @Environment(AppModel.self) private var model
+    /// Draw as a floating capsule rather than the full-width strip.
+    var floating = false
+
+    static let alwaysShowKey = "CentralAlwaysShowHints"
+
+    /// Contexts worth interrupting the quiet for.
+    static func hasTransientHints(_ model: AppModel) -> Bool {
+        model.pendingPrefix != nil || model.schedulePicker != nil || model.searchFocused || !model.bulk.isEmpty
+    }
 
     var body: some View {
-        HStack(spacing: Space.l) {
+        if floating {
+            hintRow
+                .padding(.horizontal, Space.m)
+                .frame(height: Metrics.hintBarHeight)
+                .raisedSurface(radius: Radius.xl)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Shortcuts for this context")
+        } else {
             HStack(spacing: Space.l) {
-                ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
-                    ShortcutHint(hint.0, keys: hint.1, style: hint.2)
-                }
+                hintRow
+                Spacer(minLength: Space.s)
+                status
             }
-            .id(contextKey)
-            .transition(.opacity)
-            Spacer(minLength: Space.s)
-            status
+            .padding(.horizontal, Space.l)
+            .frame(height: Metrics.hintBarHeight)
+            .background(Palette.canvas)
+            .topRule()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Shortcuts for this context")
         }
-        .padding(.horizontal, Space.l)
-        .frame(height: Metrics.hintBarHeight)
-        .background(Palette.canvas)
-        .topRule()
+    }
+
+    private var hintRow: some View {
+        HStack(spacing: Space.l) {
+            ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
+                ShortcutHint(hint.0, keys: hint.1, style: hint.2)
+            }
+        }
+        .id(contextKey)
+        .transition(.opacity)
         .motion(.snap, value: contextKey)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Shortcuts for this context")
     }
 
     private var contextKey: String {
@@ -110,11 +139,11 @@ struct HintBar: View {
                 if let sync = model.syncOverall {
                     PendingGlyph(size: 9)
                     Text("Syncing older mail · \(Int(sync.fraction * 100))%")
-                        .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                        .font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
                 } else if let index = model.searchIndexing {
                     PendingGlyph(size: 9)
                     Text("Indexing for search · \(Int(index.fraction * 100))%")
-                        .font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                        .font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
                 }
             }
             .accessibilityElement(children: .combine)

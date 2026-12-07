@@ -1,3 +1,4 @@
+import AppKit
 import CentralDesign
 import CentralMail
 import SwiftUI
@@ -32,6 +33,9 @@ struct ReaderView: View {
     }
 }
 
+/// Triage only: the actions you might take at any moment while reading.
+/// Responding lives at the end of the thread (`ReplyBar`), and New message
+/// lives with the mailbox title, so each action has exactly one place.
 private struct ReaderToolbar: View {
     @Environment(AppModel.self) private var model
 
@@ -43,28 +47,16 @@ private struct ReaderToolbar: View {
                 IconButton(.unfocus, label: "Back to list", shortcut: model.shortcuts.tokens(.back)) { model.perform(.back) }
             }
             Spacer(minLength: Space.s)
-            // Groups are separated by space alone: triage, respond, create.
-            group {
-                tool(.archive)
-                tool(.trash)
-                tool(.toggleStar, active: model.targetsAreStarred, icon: model.targetsAreStarred ? .starFilled : .starred)
-                tool(.toggleUnread, icon: model.targetsAreUnread ? .markRead : .markUnread)
-            }
-            group {
-                tool(.reply)
-                tool(.replyAll)
-                tool(.forward)
-            }
-            .padding(.leading, Space.m)
-            IconButton(.compose, label: "New message", shortcut: model.shortcuts.tokens(.compose)) { model.perform(.compose) }
-                .padding(.leading, Space.m)
+            tool(.archive)
+            tool(.trash)
+            tool(.snooze)
+            tool(.toggleStar, active: model.targetsAreStarred, icon: model.targetsAreStarred ? .starFilled : .starred)
+            IconButton(.more, label: "More actions") { showMore() }
+                .disabled(!model.canPerform(.toggleUnread))
+                .opacity(model.canPerform(.toggleUnread) ? 1 : 0.35)
         }
         .padding(.horizontal, Space.s)
         .frame(height: Metrics.paneHeaderHeight)
-    }
-
-    private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: Space.xxs) { content() }
     }
 
     private func tool(_ command: Command, active: Bool = false, icon: CentralIcon? = nil) -> some View {
@@ -73,6 +65,23 @@ private struct ReaderToolbar: View {
         }
         .disabled(!model.canPerform(command))
         .opacity(model.canPerform(command) ? 1 : 0.35)
+    }
+
+    /// The rarely used actions, in a menu at the pointer. An AppKit menu rather
+    /// than a SwiftUI `Menu`, which holds up the pane animations around it.
+    private func showMore() {
+        var commands: [Command?] = [.toggleUnread]
+        if model.canPerform(.unsnooze) { commands.append(.unsnooze) }
+        commands += [nil, .markSpam]
+        let menu = NSMenu()
+        for command in commands {
+            guard let command else { menu.addItem(.separator()); continue }
+            let item = ActionMenuItem(title: command.title(in: model)) { [model] in model.perform(command) }
+            item.isEnabled = model.canPerform(command)
+            menu.addItem(item)
+        }
+        menu.autoenablesItems = false
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 
@@ -118,7 +127,7 @@ private struct ConversationReader: View {
                         CollapsedMessage(message: message)
                     }
                 }
-                QuickReply()
+                ReplyBar(detail: detail)
                     .padding(.top, Space.xl)
                     .padding(.bottom, Space.xxxl)
             }
@@ -138,10 +147,9 @@ private struct CollapsedMessage: View {
     var body: some View {
         Button { withMotion(.quick) { model.toggleExpanded(message.id) } } label: {
             HStack(spacing: Space.m) {
-                Avatar(message.from.displayName, size: 24)
                 Text(message.from.displayName)
                     .font(TypeScale.bodyMedium)
-                    .foregroundStyle(Palette.ink)
+                    .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(1)
                     .fixedSize()
                 Text(message.preview)
@@ -150,7 +158,7 @@ private struct CollapsedMessage: View {
                     .lineLimit(1)
                 Spacer(minLength: Space.s)
                 Text(Formatting.listDate(message.date))
-                    .font(TypeScale.mono)
+                    .font(TypeScale.figure)
                     .foregroundStyle(Palette.inkTertiary)
                     .fixedSize()
             }
@@ -175,7 +183,8 @@ private struct MessageCard: View {
     let collapsible: Bool
     @State private var bodyHeight: CGFloat = 80
 
-    private var bodyInset: CGFloat { 32 + Space.m }
+    /// The body lines up with the sender's name; no avatar column.
+    private var bodyInset: CGFloat { 0 }
 
     var body: some View {
         let imagesAllowed = model.imagesAllowed.contains(conversation.id)
@@ -211,7 +220,6 @@ private struct MessageCard: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: Space.m) {
-            Avatar(message.from.displayName, size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                     Text(message.from.displayName)
@@ -224,7 +232,7 @@ private struct MessageCard: View {
                         .textSelection(.enabled)
                     Spacer(minLength: Space.s)
                     Text(Formatting.readerDate(message.date))
-                        .font(TypeScale.mono)
+                        .font(TypeScale.figure)
                         .foregroundStyle(Palette.inkTertiary)
                         .fixedSize()
                 }
@@ -284,7 +292,7 @@ private struct AttachmentTile: View {
                 ZStack {
                     RoundedRectangle.central(Radius.s).fill(Palette.sunken)
                     Text(ext)
-                        .font(Typeface.mono.font(8.5, .bold))
+                        .font(Typeface.sans.font(9, .semibold))
                         .foregroundStyle(Palette.inkSecondary)
                 }
                 .frame(width: 32, height: 32)
@@ -295,7 +303,7 @@ private struct AttachmentTile: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(statusLine(state))
-                        .font(TypeScale.mono)
+                        .font(TypeScale.figure)
                         .foregroundStyle(isFailed(state) ? Palette.brick : Palette.inkTertiary)
                         .lineLimit(1)
                 }
@@ -338,7 +346,7 @@ private struct AttachmentTile: View {
         case .downloading(let f):
             ZStack {
                 Circle().stroke(Palette.rule, lineWidth: 2)
-                Circle().trim(from: 0, to: f).stroke(Palette.marigold, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                Circle().trim(from: 0, to: f).stroke(Palette.inkSecondary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: 14, height: 14)
@@ -349,40 +357,66 @@ private struct AttachmentTile: View {
     }
 }
 
-/// The reply affordance at the end of a thread. Clicking it is the same as R.
-private struct QuickReply: View {
+/// Where a thread ends, the conversation continues: a quiet field that starts
+/// a reply (the same as R), with Reply all and Forward beside it. These are
+/// the only reply controls on screen.
+private struct ReplyBar: View {
     @Environment(AppModel.self) private var model
-
-    private static let actions: [(title: String, command: Command)] = [
-        ("Reply", .reply), ("Reply all", .replyAll), ("Forward", .forward),
-    ]
+    let detail: ConversationDetail
+    @State private var hovering = false
 
     var body: some View {
-        // Icons and titles; in a narrow reader, icons alone. Shortcuts live in the tooltips.
-        ViewThatFits(in: .horizontal) {
-            row(titled: true)
-            row(titled: false)
+        HStack(spacing: Space.xs) {
+            Button { model.perform(.reply) } label: {
+                Text(prompt)
+                    .font(TypeScale.body)
+                    .foregroundStyle(hovering ? Palette.inkSecondary : Palette.inkTertiary)
+                    .lineLimit(1)
+                    .padding(.horizontal, Space.m)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .background(Palette.sunken.opacity(hovering ? 1 : 0.6), in: .central(Radius.m))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(tooltip("Reply", .reply))
+            .accessibilityLabel(prompt)
+            .padding(.trailing, Space.xs)
+            if hasOthers {
+                quiet("Reply all", .replyAll)
+            }
+            quiet("Forward", .forward)
         }
-        .padding(.leading, 32 + Space.m)
     }
 
-    private func row(titled: Bool) -> some View {
-        HStack(spacing: Space.s) {
-            ForEach(Self.actions, id: \.title) { action in
-                let keys = model.shortcuts.tokens(action.command)
-                Button { model.perform(action.command) } label: {
-                    HStack(spacing: 6) {
-                        Icon(action.command.icon, size: 11)
-                        if titled { Text(action.title).lineLimit(1) }
-                    }
-                    .fixedSize()
-                }
-                .buttonStyle(.central(.secondary))
-                .help(keys.isEmpty ? action.title : "\(action.title)  \(keys.map(Keycap.display).joined(separator: " "))")
-                .accessibilityLabel(action.title)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
+    private var last: MessageDetail? { detail.messages.last }
+
+    private var me: String? { model.account(detail.summary.accountID)?.emailAddress.lowercased() }
+
+    /// The latest message's sender, or its first recipient when you sent it.
+    private var prompt: String {
+        guard let last else { return "Reply" }
+        let from = last.from.email.lowercased() == me ? last.to.first : last.from
+        return from.map { "Reply to \($0.displayName)" } ?? "Reply"
+    }
+
+    /// More than one other person on the latest message.
+    private var hasOthers: Bool {
+        guard let last else { return false }
+        let people = Set(([last.from] + last.to + last.cc).map { $0.email.lowercased() }).subtracting([me ?? ""])
+        return people.count > 1
+    }
+
+    private func quiet(_ title: String, _ command: Command) -> some View {
+        Button(title) { model.perform(command) }
+            .buttonStyle(.central(.quiet))
+            .fixedSize()
+            .help(tooltip(title, command))
+    }
+
+    private func tooltip(_ title: String, _ command: Command) -> String {
+        let keys = model.shortcuts.tokens(command)
+        return keys.isEmpty ? title : "\(title)  \(keys.map(Keycap.display).joined(separator: " "))"
     }
 }
 
@@ -401,4 +435,20 @@ private struct BulkSummary: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
+
+/// An `NSMenuItem` that runs a closure.
+@MainActor
+private final class ActionMenuItem: NSMenuItem {
+    private let run: @MainActor () -> Void
+
+    init(title: String, run: @escaping @MainActor () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    @MainActor @objc private func fire() { run() }
 }

@@ -11,10 +11,11 @@ struct SidebarView: View {
             Color.clear.frame(height: Metrics.paneHeaderHeight)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(AppModel.unifiedRoles, id: \.self) { role in
+                    ForEach(model.sidebarUnifiedRoles, id: \.self) { role in
                         SidebarRow(scope: .unified(role), icon: AppModel.icon(for: role), title: AppModel.unifiedTitle(role),
                                    count: role == .inbox ? model.unreadCount(.unified(role)) : nil)
                     }
+                    Color.clear.frame(height: Space.l)
                     ForEach(model.accounts) { account in
                         AccountSection(account: account)
                     }
@@ -38,85 +39,93 @@ struct SidebarView: View {
     }
 }
 
+/// One account: a single row that opens its inbox, with its folders and labels
+/// one disclosure away. Accounts start collapsed so the sidebar lists places,
+/// not every folder of every account.
 private struct AccountSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
     @State private var hovering = false
     @State private var confirmingRemoval = false
 
-    private var collapsed: Bool { model.collapsedAccounts.contains(account.id) }
+    private var expanded: Bool { model.expandedAccounts.contains(account.id) }
     private var needsReconnect: Bool { model.needsReconnect.contains(account.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Button {
-                withMotion(.quick) {
-                    if collapsed { model.collapsedAccounts.remove(account.id) } else { model.collapsedAccounts.insert(account.id) }
+            header
+                .padding(.top, 1)
+                .contextMenu {
+                    Button(expanded ? "Hide Folders" : "Show Folders") { toggle() }
+                    if model.connector != nil {
+                        Divider()
+                        Button(model.reconnecting.contains(account.id) ? "Reconnecting…" : "Reconnect…") { model.reconnect(account.id) }
+                            .disabled(model.reconnecting.contains(account.id))
+                    }
+                    Divider()
+                    Button("Remove Account…", role: .destructive) { confirmingRemoval = true }
                 }
-            } label: {
-                HStack(spacing: Space.s) {
-                    accountName
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Palette.inkTertiary)
-                        .rotationEffect(.degrees(collapsed ? 0 : 90))
-                        .opacity(hovering || collapsed ? 1 : 0)
-                }
-                .padding(.leading, Space.m)
-                .padding(.trailing, Space.s + 2)
-                .frame(height: 24)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .padding(.top, Space.l)
-            .accessibilityLabel("\(account.displayName), \(account.provider.displayName), \(account.emailAddress)")
-            .accessibilityValue((collapsed ? "Collapsed" : "Expanded") + (needsReconnect ? ", needs reconnecting" : ""))
-            .help(needsReconnect ? "\(account.emailAddress) — sign in again to resume syncing" : account.emailAddress)
-            .contextMenu {
-                if model.connector != nil {
-                    Button(model.reconnecting.contains(account.id) ? "Reconnecting…" : "Reconnect…") { model.reconnect(account.id) }
-                        .disabled(model.reconnecting.contains(account.id))
-                }
-                Divider()
-                Button("Remove Account…", role: .destructive) { confirmingRemoval = true }
-            }
-            .accountRemovalConfirmation(account, isPresented: $confirmingRemoval)
+                .accountRemovalConfirmation(account, isPresented: $confirmingRemoval)
 
             if needsReconnect {
                 ReconnectRow(account: account)
             }
 
-            if !collapsed {
-                ForEach(model.primaryMailboxes(account.id)) { mb in
-                    SidebarRow(mailbox: mb)
+            if expanded {
+                ForEach(model.primaryMailboxes(account.id).filter { $0.role != .inbox }) { mb in
+                    SidebarRow(mailbox: mb, depth: 1, showsIcon: false)
+                }
+                ForEach(model.userMailboxes(account.id)) { mb in
+                    SidebarRow(mailbox: mb, depth: 1, showsIcon: false)
                 }
                 if model.moreExpanded.contains(account.id) {
                     ForEach(model.secondaryMailboxes(account.id)) { mb in
-                        SidebarRow(mailbox: mb)
+                        SidebarRow(mailbox: mb, depth: 1, showsIcon: false)
                     }
                 }
-                MoreToggle(account: account)
-                let user = model.userMailboxes(account.id)
-                if !user.isEmpty {
-                    SectionLabel(account.provider == .gmail ? "Labels" : "Folders")
-                        .padding(.top, Space.xs)
-                    ForEach(user) { mb in
-                        SidebarRow(mailbox: mb)
-                    }
+                if !model.secondaryMailboxes(account.id).isEmpty {
+                    MoreToggle(account: account)
                 }
             }
         }
     }
-}
 
-extension AccountSection {
-    fileprivate var accountName: some View {
-        Text(account.displayName)
-            .font(TypeScale.captionStrong)
-            .foregroundStyle(Palette.inkSecondary)
-            .lineLimit(1)
+    /// The account's row: the arrow shows its folders, the rest opens its inbox.
+    @ViewBuilder private var header: some View {
+        let inbox = model.inbox(of: account.id)
+        let scope = inbox.map { MailboxScope.mailbox(account.id, $0.id) }
+        let isCurrent = scope != nil && model.scope == scope && !model.isSearching
+        ZStack(alignment: .leading) {
+            NavigationRow(icon: nil, title: account.displayName, count: inbox?.unreadCount,
+                          state: RowState(isCursor: isCurrent,
+                                          paneFocused: model.focusedPane == .sidebar && model.panesHaveKeyboard,
+                                          isHovered: hovering))
+                .onHover { hovering = $0 }
+                .onTapGesture {
+                    if let scope { model.go(to: scope); model.focus(.sidebar) } else { toggle() }
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("\(account.displayName) Inbox, \(account.emailAddress)")
+                .accessibilityValue((inbox.map { $0.unreadCount > 0 ? "\($0.unreadCount) unread" : "" } ?? "")
+                                    + (needsReconnect ? ", needs reconnecting" : ""))
+                .accessibilityAction(named: expanded ? "Hide folders" : "Show folders") { toggle() }
+            Button(action: toggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? Palette.inkSecondary : Palette.inkTertiary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 18, height: Metrics.sidebarRowHeight)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, Space.m)
+            .accessibilityLabel(expanded ? "Hide \(account.displayName) folders" : "Show \(account.displayName) folders")
+        }
+        .help(needsReconnect ? "\(account.emailAddress): sign in again to resume syncing" : account.emailAddress)
+    }
+
+    private func toggle() {
+        model.setAccountExpanded(account.id, !expanded)
     }
 }
 
@@ -134,13 +143,13 @@ private struct MoreToggle: View {
             }
         } label: {
             HStack(spacing: Space.s) {
-                Icon(.more, size: 12).foregroundStyle(Palette.inkTertiary)
+                Color.clear.frame(width: 18)
                 Text(expanded ? "Less" : "More")
                     .font(TypeScale.callout)
                     .foregroundStyle(hovering ? Palette.inkSecondary : Palette.inkTertiary)
                 Spacer()
             }
-            .padding(.leading, Space.m)
+            .padding(.leading, Space.m + 14)
             .frame(height: 22)
             .contentShape(.rect)
         }
@@ -154,14 +163,14 @@ private struct MoreToggle: View {
 struct SidebarRow: View {
     @Environment(AppModel.self) private var model
     let scope: MailboxScope
-    let icon: CentralIcon
+    let icon: CentralIcon?
     let title: String
     let count: Int?
     let tint: Color?
     let depth: Int
     @State private var hovering = false
 
-    init(scope: MailboxScope, icon: CentralIcon, title: String, count: Int?, tint: Color? = nil, depth: Int = 0) {
+    init(scope: MailboxScope, icon: CentralIcon?, title: String, count: Int?, tint: Color? = nil, depth: Int = 0) {
         self.scope = scope
         self.icon = icon
         self.title = title
@@ -170,11 +179,13 @@ struct SidebarRow: View {
         self.depth = depth
     }
 
-    init(mailbox mb: Mailbox) {
-        let showsCount = [.inbox, .label, .folder, .spam, .important].contains(mb.role)
-        self.init(scope: .mailbox(mb.accountID, mb.id), icon: AppModel.icon(for: mb.role), title: mb.name,
+    /// A mailbox inside an expanded account. Only inboxes, labels and folders
+    /// show an unread count; nobody needs to know how much spam is unread.
+    init(mailbox mb: Mailbox, depth: Int = 0, showsIcon: Bool = true) {
+        let showsCount = [.inbox, .label, .folder].contains(mb.role)
+        self.init(scope: .mailbox(mb.accountID, mb.id), icon: showsIcon ? AppModel.icon(for: mb.role) : nil, title: mb.name,
                   count: showsCount ? mb.unreadCount : nil,
-                  tint: mb.role == .label ? mb.hue.map(Palette.hue) : nil, depth: mb.depth)
+                  tint: mb.role == .label ? mb.hue.map(Palette.hue) : nil, depth: depth + mb.depth)
     }
 
     var body: some View {

@@ -9,6 +9,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("CentralSidebarWidth") private var sidebarWidth: Double = 236
     @AppStorage("CentralListWidth") private var listWidth: Double = 404
+    @AppStorage(HintBar.alwaysShowKey) private var alwaysShowHints = false
     @State private var router: KeyRouter?
     @State private var hostWindow = WindowBox()
 
@@ -48,7 +49,7 @@ struct RootView: View {
                     }
                 }
             }
-            HintBar()
+            if alwaysShowHints { HintBar() }
         }
         .background(Palette.canvas)
         .overlay(alignment: .topLeading) {
@@ -63,15 +64,20 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            ToastStack()
-                .padding(.bottom, Metrics.hintBarHeight + Space.m)
+            VStack(spacing: Space.s) {
+                ToastStack()
+                if !alwaysShowHints && HintBar.hasTransientHints(model) {
+                    HintBar(floating: true)
+                }
+            }
+            .padding(.bottom, bottomInset + Space.m)
         }
         .overlay(alignment: .bottomTrailing) {
             if let composer = model.composer {
                 ComposerView(composer: composer)
                     .id(composer.id)
                     .padding(.trailing, Space.xl)
-                    .padding(.bottom, Metrics.hintBarHeight + Space.l)
+                    .padding(.bottom, bottomInset + Space.l)
                     .transition(.centralScale(reduceMotion: reduceMotion))
             }
         }
@@ -117,6 +123,9 @@ struct RootView: View {
             }
         }
     }
+
+    /// Room the permanent hint strip takes, when it's on.
+    private var bottomInset: CGFloat { alwaysShowHints ? Metrics.hintBarHeight : 0 }
 
     private var offlineMessage: String {
         let waiting = model.waitingChanges

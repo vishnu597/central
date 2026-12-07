@@ -9,6 +9,7 @@ struct CentralApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model: AppModel
     @AppStorage("CentralAppearance") private var appearance = "system"
+    @AppStorage(HintBar.alwaysShowKey) private var alwaysShowHints = false
 
     init() {
         let defaults = UserDefaults.standard
@@ -42,7 +43,7 @@ struct CentralApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1380, height: 860)
-        .commands { CentralCommands(model: model, appearance: $appearance) }
+        .commands { CentralCommands(model: model, appearance: $appearance, alwaysShowHints: $alwaysShowHints) }
 
         Settings {
             SettingsView()
@@ -75,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct CentralCommands: Commands {
     let model: AppModel
     @Binding var appearance: String
+    @Binding var alwaysShowHints: Bool
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -140,6 +142,7 @@ struct CentralCommands: Commands {
             item(.toggleSidebar)
             item(.toggleFocusMode)
             item(.loadImages)
+            Toggle("Always Show Shortcut Hints", isOn: $alwaysShowHints)
             Divider()
             Picker("Appearance", selection: $appearance) {
                 Text("System").tag("system")

@@ -27,6 +27,7 @@ struct ShortcutsSettingsView: View {
     @State private var pending: PendingChange?
     @State private var problem: (ref: KeyBindingRef, message: String)?
     @State private var confirmResetAll = false
+    @AppStorage(HintBar.alwaysShowKey) private var alwaysShowHints = false
 
     struct PendingChange {
         let ref: KeyBindingRef
@@ -64,11 +65,14 @@ struct ShortcutsSettingsView: View {
                 }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
-            Text("Shortcut keys work when you're not typing. Sequences are two plain keys, like G then I. Menu bar shortcuts need ⌘ or ⌃. While recording, Esc cancels and Delete clears.")
-                .font(TypeScale.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Space.l)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Toggle("Always show shortcut hints at the bottom of the window", isOn: $alwaysShowHints)
+                Text("Shortcut keys work when you're not typing. Sequences are two plain keys, like G then I. Menu bar shortcuts need ⌘ or ⌃. While recording, Esc cancels and Delete clears.")
+                    .font(TypeScale.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Space.l)
         }
         .confirmationDialog("Reset all shortcuts to their defaults?", isPresented: $confirmResetAll) {
             Button("Reset All", role: .destructive) {

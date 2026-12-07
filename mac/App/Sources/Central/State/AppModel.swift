@@ -55,7 +55,9 @@ final class AppModel {
     /// Accounts with a browser sign-in in progress.
     var reconnecting: Set<AccountID> = []
     var isOnline = true
-    var collapsedAccounts: Set<AccountID> = []
+    /// Accounts whose folders and labels are shown. Each account is otherwise a
+    /// single sidebar row that opens its inbox.
+    var expandedAccounts: Set<AccountID> = []
     /// Accounts whose rarely used mailboxes (Spam, Trash …) are revealed.
     var moreExpanded: Set<AccountID> = []
 
@@ -171,6 +173,8 @@ final class AppModel {
             // Live data with nothing connected yet: sign-in is the only useful first screen.
             if connector != nil && accounts.isEmpty { onboardingVisible = true }
             await reloadList(resetCursor: true)
+            // The sidebar lists Scheduled only while something is waiting to send.
+            Task { await refreshScheduled() }
             runLaunchScene()
             WindowSnapshot.runIfRequested { self.panesHaveKeyboard }
         }
@@ -271,11 +275,40 @@ final class AppModel {
 
     static let unifiedRoles: [MailboxRole] = [.inbox, .starred, .snoozed, .sent, .drafts, .scheduled, .archive]
 
+    /// The unified mailboxes the sidebar lists. Scheduled appears only while
+    /// something is waiting to send (or while you're looking at it).
+    var sidebarUnifiedRoles: [MailboxRole] {
+        Self.unifiedRoles.filter { $0 != .scheduled || !scheduledItems.isEmpty || scope == .unified(.scheduled) }
+    }
+
+    /// An account's inbox: what its sidebar row opens.
+    func inbox(of account: AccountID) -> Mailbox? {
+        mailboxes.first { $0.accountID == account && $0.role == .inbox }
+    }
+
+    /// Shows or hides an account's folders. Hiding them while the cursor is on
+    /// one moves the cursor (and the list) to the account's inbox.
+    func setAccountExpanded(_ account: AccountID, _ expanded: Bool) {
+        withMotion(.quick) {
+            if expanded {
+                expandedAccounts.insert(account)
+            } else {
+                expandedAccounts.remove(account)
+                if case .mailbox(let a, let id) = sidebarCursor, a == account, mailbox(a, id)?.role != .inbox,
+                   let inbox = inbox(of: account) {
+                    go(to: .mailbox(account, inbox.id))
+                }
+            }
+        }
+    }
+
     /// Sidebar order, for keyboard navigation.
     var sidebarScopes: [MailboxScope] {
-        var result = Self.unifiedRoles.map { MailboxScope.unified($0) }
-        for account in accounts where !collapsedAccounts.contains(account.id) {
-            result += visibleMailboxes(account.id).map { .mailbox(account.id, $0.id) }
+        var result = sidebarUnifiedRoles.map { MailboxScope.unified($0) }
+        for account in accounts {
+            if let inbox = inbox(of: account.id) { result.append(.mailbox(account.id, inbox.id)) }
+            guard expandedAccounts.contains(account.id) else { continue }
+            result += visibleMailboxes(account.id).filter { $0.role != .inbox }.map { .mailbox(account.id, $0.id) }
         }
         return result
     }
@@ -328,6 +361,11 @@ final class AppModel {
         if isSearching { clearSearch() }
         self.scope = scope
         sidebarCursor = scope
+        // A folder opened from the palette or a shortcut is shown where it lives.
+        if case .mailbox(let account, let id) = scope, mailbox(account, id)?.role != .inbox {
+            expandedAccounts.insert(account)
+            if let mb = mailbox(account, id), Self.secondaryRoles.contains(mb.role) { moreExpanded.insert(account) }
+        }
         bulk.removeAll()
         hasLoadedList = false
         Task { await reloadList(resetCursor: true) }
@@ -942,7 +980,7 @@ final class AppModel {
         identities = await i
         let ids = Set(fresh.map(\.id))
         needsReconnect.formIntersection(ids)
-        collapsedAccounts.formIntersection(ids)
+        expandedAccounts.formIntersection(ids)
         moreExpanded.formIntersection(ids)
         // The list was showing a mailbox of an account that's gone.
         if case .mailbox(let account, _) = scope, !ids.contains(account) { go(to: .unified(.inbox)) }

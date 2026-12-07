@@ -67,8 +67,18 @@ public extension View {
 /// `NSWorkspace` so it can be called from model code.
 @MainActor
 public func withMotion<Result>(_ motion: Motion, _ body: () throws -> Result) rethrows -> Result {
+    if MotionSettings.disabled { return try body() }
     let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     return try withAnimation(motion.animation(reduceMotion: reduce), body)
+}
+
+/// App-wide motion switches.
+@MainActor
+public enum MotionSettings {
+    /// Model-driven changes apply instantly. Set for window snapshots, which
+    /// draw the view tree directly and shouldn't depend on an animation having
+    /// finished (a window that isn't on screen may never finish one).
+    public static var disabled = false
 }
 
 /// Transitions that degrade to opacity under Reduce Motion.

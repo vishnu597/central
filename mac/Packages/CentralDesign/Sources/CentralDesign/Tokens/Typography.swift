@@ -34,10 +34,12 @@ public enum Typeface: String, Sendable {
 /// - **Geist** carries the interface.
 /// - **Geist Serif** is the display face. It is used only to say
 ///   *where you are* (the mailbox title) and *what you are reading* (the subject).
-/// - **Geist Mono** is the instrument face: timestamps, counts, keycaps, token keys.
-///   Tabular figures keep columns of times perfectly still while you scroll.
-///   Symbols Geist Mono lacks (such as the modifier-key glyphs) fall back to the
-///   system face glyph by glyph.
+/// - **Geist Mono** is for syntax only: keycaps, search-token keys, snippet
+///   triggers. Symbols Geist Mono lacks (such as the modifier-key glyphs) fall
+///   back to the system face glyph by glyph.
+///
+/// Times and counts are set in Geist with tabular figures (`figure`), so
+/// columns of times stay still while you scroll without a second face.
 public enum TypeScale {
     /// Reader subject line.
     public static let display = Typeface.serif.font(24)
@@ -60,6 +62,11 @@ public enum TypeScale {
     /// Section labels in the sidebar. Sentence case, never shouted.
     public static let section = Typeface.sans.font(11, .medium)
 
+    /// Times, counts, sizes: the interface face with tabular figures.
+    public static let figure = Typeface.sans.font(11, .regular).monospacedDigit()
+    public static let figureStrong = Typeface.sans.font(11, .semibold).monospacedDigit()
+
+    /// Syntax: search-token keys, snippet triggers.
     public static let mono = Typeface.mono.font(11, .regular).monospacedDigit()
     public static let monoStrong = Typeface.mono.font(11, .semibold).monospacedDigit()
     public static let keycap = Typeface.mono.font(10, .medium)

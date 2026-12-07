@@ -16,7 +16,7 @@ background.
 - **New mail in seconds.** Gmail uses IMAP IDLE push hints plus history sync. Outlook uses Microsoft
   Graph delta queries with adaptive polling.
 - **Keyboard first.** Single-key commands (`J`/`K`, `E`, `R`, `S`, `/`), a `⌘K` command palette and
-  shortcut hints everywhere.
+  shortcut hints that appear when there is something new to learn.
 - **Search** with operators such as `from:alex has:attachment budget`, plus on-device semantic search
   ("recruiters I haven't replied to") that never sends mail anywhere.
 - **Composer** with local-first drafts synced to the provider, idempotent sending, undo send,

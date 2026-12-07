@@ -196,7 +196,7 @@ struct ComposerView: View {
                     HStack(spacing: 6) {
                         Icon(.attachment, size: 10).foregroundStyle(Palette.inkTertiary)
                         Text(a.filename).font(TypeScale.callout).foregroundStyle(Palette.ink).lineLimit(1)
-                        Text(Formatting.bytes(a.byteCount)).font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                        Text(Formatting.bytes(a.byteCount)).font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
                         Button { composer.removeAttachment(a.id) } label: {
                             Icon(.close, size: 8, weight: .bold).foregroundStyle(Palette.inkTertiary)
                         }
@@ -258,22 +258,22 @@ private struct SaveIndicator: View {
                 EmptyView()
             case .saving:
                 PendingGlyph(size: 9)
-                Text("Saving").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                Text("Saving").font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
             case .saved(let date):
                 switch server {
                 case .failed:
                     Icon(.failed, size: 10).foregroundStyle(Palette.brick)
-                    Text("Saved on this Mac — not synced").font(TypeScale.mono).foregroundStyle(Palette.brick)
+                    Text("Saved on this Mac — not synced").font(TypeScale.figure).foregroundStyle(Palette.brick)
                 case .savedLocally, .syncing:
                     PendingGlyph(size: 9)
-                    Text("Saved on this Mac \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                    Text("Saved on this Mac \(Formatting.clock(date))").font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
                 case .synced, nil:
                     Icon(.check, size: 9, weight: .bold).foregroundStyle(Palette.sage)
-                    Text("Draft saved \(Formatting.clock(date))").font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                    Text("Draft saved \(Formatting.clock(date))").font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
                 }
             case .failed:
                 Icon(.failed, size: 10).foregroundStyle(Palette.brick)
-                Text("Not saved — still on this Mac").font(TypeScale.mono).foregroundStyle(Palette.brick)
+                Text("Not saved — still on this Mac").font(TypeScale.figure).foregroundStyle(Palette.brick)
             }
         }
         .accessibilityElement(children: .combine)
