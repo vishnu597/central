@@ -38,7 +38,7 @@ extension AppModel {
             }
         }
         for mb in mailboxes {
-            let accountName = account(mb.accountID)?.displayName ?? ""
+            let accountName = account(mb.accountID)?.title ?? ""
             entries.append(PaletteEntry(
                 id: "go-\(mb.accountID.rawValue)-\(mb.id)", title: "Go to \(mb.name)", subtitle: accountName,
                 icon: Self.icon(for: mb.role), keys: [], keyStyle: .chord, group: "Mailboxes",

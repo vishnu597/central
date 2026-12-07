@@ -66,7 +66,7 @@ struct SchedulePickerView: View {
             Text(title).font(i == picker.index ? TypeScale.bodyMedium : TypeScale.body).foregroundStyle(Palette.ink)
             Spacer(minLength: Space.s)
             if let detail {
-                Text(detail).font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                Text(detail).font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
             }
         }
         .padding(.horizontal, Space.m)
@@ -108,7 +108,7 @@ struct ScheduledListView: View {
                 Text("Scheduled").font(TypeScale.place).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
                 Text("This Mac").font(TypeScale.caption).foregroundStyle(Palette.inkTertiary)
                 Spacer()
-                Text(Formatting.count(model.scheduledItems.count)).font(TypeScale.mono).foregroundStyle(Palette.inkTertiary)
+                Text(Formatting.count(model.scheduledItems.count)).font(TypeScale.figure).foregroundStyle(Palette.inkTertiary)
             }
             .padding(.leading, model.sidebarVisible ? Space.l : Metrics.windowControlsWidth)
             .padding(.trailing, Space.l)
@@ -150,8 +150,8 @@ private struct ScheduledRow: View {
                 Text(item.draft.to.isEmpty ? "No recipients" : "To: " + item.draft.to.joined(separator: ", "))
                     .font(TypeScale.bodyMedium).foregroundStyle(Palette.ink).lineLimit(1)
                 Spacer(minLength: Space.xs)
-                Icon(.outbox, size: 10).foregroundStyle(Palette.marigoldInk)
-                Text(when).font(TypeScale.mono).foregroundStyle(Palette.marigoldInk).fixedSize()
+                Icon(.outbox, size: 10).foregroundStyle(Palette.inkSecondary)
+                Text(when).font(TypeScale.figure).foregroundStyle(Palette.inkSecondary).fixedSize()
             }
             Text(item.draft.subject.isEmpty ? "(No subject)" : item.draft.subject)
                 .font(TypeScale.callout).foregroundStyle(Palette.inkSecondary).lineLimit(1)
@@ -194,7 +194,7 @@ struct ScheduledDetailView: View {
                 Text(item.draft.subject.isEmpty ? "(No subject)" : item.draft.subject)
                     .font(TypeScale.place).foregroundStyle(Palette.ink)
                 if case .scheduledLater(let at) = item.state {
-                    Text("Sends \(Formatting.later(at))").font(TypeScale.callout).foregroundStyle(Palette.marigoldInk)
+                    Text("Sends \(Formatting.later(at))").font(TypeScale.callout).foregroundStyle(Palette.inkSecondary)
                 }
                 Text("To: " + item.draft.to.joined(separator: ", ")).font(TypeScale.callout).foregroundStyle(Palette.inkSecondary)
                 if !item.draft.cc.isEmpty {

@@ -20,6 +20,10 @@ public struct Account: Codable, Sendable, Hashable, Identifiable {
     public var provider: ProviderKind
     public var emailAddress: String
     public var displayName: String
+    /// What to call the account in the interface: its address. Several accounts
+    /// often share one person's name, and Gmail gives none, so the address is the
+    /// only label that always tells them apart.
+    public var title: String { emailAddress }
     /// Additional addresses that count as "me" (send-as aliases). Used for reply status.
     public var aliases: [String]
     public var createdAt: Date

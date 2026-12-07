@@ -42,6 +42,8 @@ final class KeyRouter {
         static let up: UInt16 = 126
         static let down: UInt16 = 125
         static let delete: UInt16 = 51
+        static let left: UInt16 = 123
+        static let right: UInt16 = 124
     }
 
     /// Whether a text field or editor in `window` has keyboard focus.
@@ -213,6 +215,12 @@ final class KeyRouter {
         // Return in the sidebar opens the list; in the reader it does nothing
         // (the message has focus) unless it's been bound to something there.
         if isReturn && model.focusedPane == .sidebar { model.focus(.list); return true }
+        // Right and left show and hide the folders of the account under the cursor.
+        if model.focusedPane == .sidebar, model.pendingPrefix == nil, code == Key.right || code == Key.left,
+           case .mailbox(let account, _) = model.sidebarCursor {
+            model.setAccountExpanded(account, code == Key.right)
+            return true
+        }
 
         if let id = resolver.command(forKey: KeyBinding(stroke), activeScopes: scopes),
            let command = Command(rawValue: id) {

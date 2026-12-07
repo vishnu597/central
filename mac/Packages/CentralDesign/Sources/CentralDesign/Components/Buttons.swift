@@ -57,7 +57,8 @@ public struct CentralButtonStyle: ButtonStyle {
         private var foreground: Color {
             switch kind {
             case .primary: Palette.onMarigold
-            case .secondary, .quiet: Palette.ink
+            case .secondary: Palette.ink
+            case .quiet: hovering ? Palette.ink : Palette.inkSecondary
             case .destructive: Palette.brick
             }
         }
@@ -107,7 +108,7 @@ public struct IconButton: View {
     public var body: some View {
         Button(action: action) {
             Icon(icon, size: 13)
-                .foregroundStyle(isActive ? Palette.marigoldInk : (hovering ? Palette.ink : Palette.inkSecondary))
+                .foregroundStyle(isActive ? Palette.ink : (hovering ? Palette.ink : Palette.inkSecondary))
                 .frame(width: Metrics.iconButtonSize, height: Metrics.iconButtonSize)
                 .background(hovering ? Palette.hover : .clear, in: .central(Radius.s))
                 .contentShape(.rect)

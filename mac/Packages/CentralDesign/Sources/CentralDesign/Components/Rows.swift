@@ -61,41 +61,46 @@ public struct CursorRowBackground: View {
 }
 
 /// A sidebar/navigation row: icon, title, optional trailing count.
+///
+/// Navigation sits a step quieter than content: titles are secondary ink until
+/// the row is the place you are. Pass `icon: nil` for a row that lines up with
+/// its siblings without a symbol (an account's folders); a label passes its
+/// colour as `tint` and gets a dot, because the colour identifies the label.
 public struct NavigationRow: View {
-    let icon: CentralIcon
+    let icon: CentralIcon?
     let title: String
     let count: Int?
     let tint: Color?
     let state: RowState
     let trailingBadge: AnyView?
+    let truncation: Text.TruncationMode
 
-    public init(icon: CentralIcon, title: String, count: Int? = nil, tint: Color? = nil, state: RowState, trailingBadge: AnyView? = nil) {
+    /// `truncation: .middle` for titles whose end matters, such as an email address's domain.
+    public init(icon: CentralIcon?, title: String, count: Int? = nil, tint: Color? = nil, state: RowState,
+                trailingBadge: AnyView? = nil, truncation: Text.TruncationMode = .tail) {
         self.icon = icon
         self.title = title
         self.count = count
         self.tint = tint
         self.state = state
         self.trailingBadge = trailingBadge
+        self.truncation = truncation
     }
 
     public var body: some View {
         HStack(spacing: Space.s) {
-            if let tint, icon == .label {
-                Circle().fill(tint).frame(width: 7, height: 7).frame(width: 18)
-            } else {
-                Icon(icon, size: 12)
-                    .foregroundStyle(state.isCursor && state.paneFocused ? Palette.marigoldInk : Palette.inkSecondary)
-            }
+            leading.frame(width: 18)
             Text(title)
                 .font(state.isCursor ? TypeScale.bodyMedium : TypeScale.body)
-                .foregroundStyle(Palette.ink)
+                .foregroundStyle(state.isCursor || state.isHovered ? Palette.ink : Palette.inkSecondary)
                 .lineLimit(1)
+                .truncationMode(truncation)
             Spacer(minLength: Space.xs)
             if let trailingBadge { trailingBadge }
             if let count, count > 0 {
                 Text(count.formatted(.number.notation(.compactName)))
-                    .font(TypeScale.mono)
-                    .foregroundStyle(state.isCursor ? Palette.ink : Palette.inkTertiary)
+                    .font(TypeScale.figure)
+                    .foregroundStyle(state.isCursor ? Palette.inkSecondary : Palette.inkTertiary)
             }
         }
         .padding(.leading, Space.m)
@@ -106,6 +111,18 @@ public struct NavigationRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(count.map { $0 > 0 ? "\(title), \($0) unread" : title } ?? title)
         .accessibilityAddTraits(state.isCursor ? .isSelected : [])
+    }
+
+    @ViewBuilder private var leading: some View {
+        if let tint {
+            Circle().fill(tint).frame(width: 7, height: 7)
+        } else if let icon {
+            Icon(icon, size: 12)
+                .foregroundStyle(state.isCursor && state.paneFocused ? Palette.marigoldInk
+                                 : (state.isCursor ? Palette.inkSecondary : Palette.inkTertiary))
+        } else {
+            Color.clear
+        }
     }
 }
 

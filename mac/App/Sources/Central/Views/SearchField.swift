@@ -46,7 +46,7 @@ struct SearchField: View {
             .background(Palette.sunken.opacity(focused ? 1 : 0.7), in: .central(Radius.m))
             .overlay {
                 RoundedRectangle.central(Radius.m)
-                    .strokeBorder(focused ? Palette.marigold.opacity(0.9) : Palette.rule, lineWidth: focused ? 1.5 : 0.5)
+                    .strokeBorder(focused ? Palette.marigold.opacity(0.9) : .clear, lineWidth: 1.5)
             }
             .contentShape(.rect)
             .onTapGesture { focused = true }

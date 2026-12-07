@@ -99,7 +99,7 @@ public struct Toast: View {
     @ViewBuilder private var glyph: some View {
         switch tone {
         case .neutral:
-            Circle().fill(Palette.marigold).frame(width: 6, height: 6)
+            EmptyView()
         case .working:
             PendingGlyph(size: 12)
         case .success:
@@ -121,7 +121,7 @@ struct CountdownRule: View {
             let remaining = max(0, 1 - elapsed / duration)
             GeometryReader { geo in
                 Capsule()
-                    .fill(Palette.marigold.opacity(0.7))
+                    .fill(Palette.inkTertiary.opacity(0.7))
                     .frame(width: geo.size.width * remaining, height: 1.5)
             }
             .frame(height: 1.5)
@@ -263,13 +263,13 @@ public struct ProgressRule: View {
                 Text(title).font(TypeScale.captionStrong).foregroundStyle(Palette.inkSecondary)
                 Spacer(minLength: 0)
                 Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                    .font(TypeScale.mono)
+                    .font(TypeScale.figure)
                     .foregroundStyle(Palette.inkTertiary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Palette.rule)
-                    Capsule().fill(Palette.marigold).frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)))
+                    Capsule().fill(Palette.inkSecondary).frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)))
                 }
             }
             .frame(height: 2)
