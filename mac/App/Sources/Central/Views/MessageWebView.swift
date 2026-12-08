@@ -21,6 +21,9 @@ enum EmailHTML {
         let secondary = Tones.inkSecondary.css(dark: isDark)
         let rule = Tones.ruleStrong.css(dark: isDark)
         let link = Tones.marigoldInk.css(dark: isDark)
+        // Long words and URLs wrap with `overflow-wrap: break-word`, not `anywhere`:
+        // `anywhere` also shrinks every word's minimum width to one letter, so
+        // table columns collapse and headers like "Status" stack letter by letter.
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
@@ -30,7 +33,7 @@ enum EmailHTML {
         html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
         \(themed ? EmailFonts.faces(mono: body.range(of: "<(pre|code)\\b", options: [.regularExpression, .caseInsensitive]) != nil) : "")
         body { font: \(Int(TypeScale.readingCSSSize))px/\(TypeScale.readingCSSLineHeight) \(themed ? Typeface.sans.cssStack : "-apple-system, BlinkMacSystemFont, sans-serif");
-               color: \(themed ? ink : "#1d1b17"); -webkit-font-smoothing: antialiased; overflow-wrap: anywhere; display: flow-root; }
+               color: \(themed ? ink : "#1d1b17"); -webkit-font-smoothing: antialiased; overflow-wrap: break-word; display: flow-root; }
         \(themed ? "p { margin: 0 0 0.85em; } a { color: \(link); text-underline-offset: 2px; }" : "")
         blockquote { margin: 0.6em 0; padding-left: 12px; border-left: 2px solid \(rule); color: \(secondary); }
         img { max-width: 100%; height: auto; }
